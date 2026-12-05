@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     leave the endpoint's files untouched, and a stop on the rate limit.
   - `personal_info` is never synced.
   - `OURARING_NOW` testing override for the current time.
+- `ouraring-cli`: a hidden maintainer command, `verify`, that checks the typed
+  models against an account's real responses and prints a shareable report
+  without any response value.
 
 ### Changed
 

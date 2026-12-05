@@ -138,7 +138,8 @@ Every `/v2/usercollection/*` endpoint of spec 1.43 is implemented. For a new one
 4. Add the `Client` method returning `Collection<T>`, `Series<T>` or `Listing<T>`,
    and its row in `ENDPOINTS` (`endpoint.rs`) and in the crate docs' endpoint table.
 5. Map each new schema in `tests/spec_conformance.rs` (`models()`) and add its
-   `Model` impl in `tests/model_walk/mod.rs`, listing the fields that hold structs or enums.
+   `Model` impl in `tests/model_walk/mod.rs`, listing the fields that hold structs or enums;
+   do the same in the CLI's `src/verify/model.rs` (its tests fail until you do).
 6. Add the method to `tests/typed_calls/mod.rs`.
 7. Record a sandbox fixture (see below), parse it in `tests/fixtures.rs` and add a
    row to `tests/fixtures/README.md`.
@@ -250,6 +251,24 @@ or the real home directory.
     then one endpoint at a time; a failure is reported and the next endpoint
     runs, except `RateLimited` / `ReauthRequired` / `Unauthorized`, which stop
     the run. Series are fetched and written one 30-day window at a time.
+- `verify/`: the hidden `ouraring verify` (see "Verifying against real data").
+  - `safe.rs`: the only types that take response data into the report:
+    `JsonType` (a node's type), `SafePath` (keys kept only if they look like
+    field names, indices as `[]`) and `EnumValue` (kept only if it matches
+    `^[A-Za-z0-9_.-]{1,40}$`, else its length).
+  - `decode.rs`: decodes with `serde_path_to_error` and turns a failure into a
+    closed `Category` built from the raw node's type and the fixed parts of
+    serde's message; the message itself is never kept (it quotes values).
+  - `model.rs`: endpoint name -> model, and the walk that finds `extra()` keys
+    and `Unknown` values. It copies the library's test-only `model_walk`
+    (tests cannot be shared across crates, and the walk must not become
+    library API); a unit test checks it against the spec, so a model field
+    holding a struct or enum must be listed in its `struct_model!` line.
+  - `tally.rs`: per-path presence/null/absent counts and JSON types, and
+    whether the model accepts a field that was always set being absent or
+    null (asked by editing one sample document, kept in memory only).
+  - `report.rs`: the report (no `String` field anywhere), its Markdown and the
+    verdict. `mod.rs`: the scan, the probes and the request counting.
 
 Output contract: data only on stdout, everything else on stderr as
 `ouraring: <message>`. Never print tokens, the client secret or the PKCE
@@ -259,7 +278,66 @@ verifier; the integration tests assert this on every run.
 environment, `XDG_CONFIG_HOME` / `HOME` in a tempdir and every URL pointed at
 wiremock; `tests/common` bounds every run with a timeout. `tests/sync.rs` does
 the same for `sync` with `OURARING_NOW` and `TZ=UTC`, and asserts the query
-parameters each run sent.
+parameters each run sent. `tests/verify.rs` covers `verify`; its canary tests
+fill every field of every endpoint (from the library's fixtures) with canary
+values, also in fields that fail to decode, and assert none reaches stdout,
+stderr or the report file.
+
+## Verifying against real data
+
+The models come from the spec and the sandbox, which deviates from the spec.
+`ouraring verify` checks them against one real account:
+
+```sh
+ouraring login                                 # once, as the account owner
+ouraring verify --since 2023-01-01 --report verify.json   # the account's first day
+ouraring verify --since 2023-01-01 --endpoints heartrate,tag  # rerun some
+ouraring --sandbox verify --since 2026-10-01 --until 2026-11-30
+cargo test -p ouraring-cli --test verify -- --ignored --nocapture  # the sandbox run
+```
+
+It lists every endpoint over the range (daily collections in 90-day chunks
+that share a day, deduplicated by `id`; series in the 30-day windows), decodes
+each document into its model, then runs the probes. Exit status 0 only for
+`Verdict: MATCH`; a rate limit or a rejected login stops the run cleanly and
+the report names the `--endpoints` to rerun. A 3-year account needs about 300
+requests (15 × 13 chunks, 2 × 37 windows, 16 get-by-ID, 6 probe requests, plus
+any extra pages), well under Oura's 5000 per 5 minutes.
+
+The report (Markdown on stdout, JSON with `--report`, mode 0600) holds no
+response value, so it can be pasted into an issue: paths, JSON types, counts,
+booleans, and unknown enum values only when they look like tokens. Object keys
+and enum values are treated as API vocabulary; a key that does not look like a
+field name prints as `<key>`.
+
+- **Endpoints**: documents, requests, and the findings that fail the verdict:
+  `decode failure at <path>: <category>` (a required field missing or null, a
+  type mismatch, an unparseable date), `unknown field <path> (<types>)` (landed
+  in `extra()`), `unknown <Enum> value at <path>` (landed in `Unknown`).
+- **Probes**: `end_date` / `end_datetime` inclusivity, samples on shared window
+  boundaries, which endpoints paginate, `timestamp_unix` / `producer_timestamp`
+  presence, a series window fetched twice, get-by-ID against the listed
+  document, `personal_info` keys.
+- **Field statistics** (informational): fields always set although the model
+  accepts null or absence (candidates for tightening), fields never set,
+  fields sometimes null or absent, `f64` fields that only received integers.
+  A model field that never appears at all is not listed.
+
+Turning a finding into a model change:
+
+1. Read the field in `spec/openapi-<version>.json`; never edit the spec.
+2. A required field that is null or absent in real data: make it `Option`,
+   say so in its doc comment ("the spec marks it required, but real data
+   ..."), and add it to `LOOSER_THAN_SPEC` in `tests/spec_conformance.rs` with
+   the evidence. An `Option` that real data always sets stays `Option` if the
+   spec allows null; one in `LOOSER_THAN_SPEC` (such as `timestamp_unix`) may
+   become required again, removing the entry.
+3. An unknown field or enum value: add the field or variant only if the spec
+   has it (then bump the spec); otherwise `extra()` / `Unknown` already keep
+   it, so note it in an issue.
+4. Add a fixture with the shape (fake values) under
+   `crates/ouraring/tests/fixtures/`, a row in its `README.md`, and a parse
+   test in `tests/fixtures.rs`.
 
 ## Conventions
 
