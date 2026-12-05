@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use ouraring::OAuthErrorCode;
 use ouraring::oauth::{
     App, AuthorizationRequest, FileTokenStore, Scope, TokenStore as _, parse_redirect,
 };
@@ -14,8 +15,6 @@ use crate::config::{Config, Env, NO_BROWSER};
 use crate::connect;
 use crate::error::CliError;
 
-/// Oura's answer when revoking a token that is already invalid.
-const INVALID_TOKEN: &str = "invalid_token";
 const LOCK_SUFFIX: &str = ".lock";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,7 +180,8 @@ pub async fn logout(config: &Config, env: &Env, stderr: &mut dyn Write) -> Resul
 }
 
 /// Revokes the stored access token. `Ok(false)` if nothing is stored; a token
-/// Oura already considers invalid counts as revoked.
+/// Oura already considers invalid (its answer is `invalid_token`) counts as
+/// revoked.
 async fn revoke(config: &Config, env: &Env, store: &FileTokenStore) -> Result<bool, CliError> {
     let Some(tokens) = store.load().await? else {
         return Ok(false);
@@ -189,7 +189,10 @@ async fn revoke(config: &Config, env: &Env, store: &FileTokenStore) -> Result<bo
     let app = connect::app(config, env)?;
     match app.revoke(tokens.access_token()).await {
         Ok(()) => Ok(true),
-        Err(ouraring::Error::OAuth { error, .. }) if error == INVALID_TOKEN => Ok(true),
+        Err(ouraring::Error::OAuth {
+            error: OAuthErrorCode::InvalidToken,
+            ..
+        }) => Ok(true),
         Err(e) => Err(e.into()),
     }
 }

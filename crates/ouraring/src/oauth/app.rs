@@ -10,7 +10,7 @@ use super::{AuthorizationRequest, Scope, TokenSet};
 use crate::auth::{ClientSecret, RefreshToken};
 use crate::client::{DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, parse_http_url, validate_user_agent};
 use crate::http::{decode, truncated};
-use crate::{AccessToken, Error, Result};
+use crate::{AccessToken, Error, OAuthErrorCode, Result};
 
 const AUTHORIZE_URL: &str = "https://cloud.ouraring.com/oauth/authorize";
 const TOKEN_URL: &str = "https://api.ouraring.com/oauth/token";
@@ -373,7 +373,7 @@ async fn oauth_error(response: reqwest::Response) -> Error {
 fn oauth_error_from_body(status: u16, body: &[u8]) -> Error {
     match serde_json::from_slice::<OAuthErrorBody>(body) {
         Ok(parsed) => Error::OAuth {
-            error: parsed.error,
+            error: OAuthErrorCode::from(parsed.error.as_str()),
             description: parsed.error_description,
         },
         Err(_) => Error::Api {
@@ -547,12 +547,20 @@ mod tests {
         let body = br#"{"status": 400, "error": "invalid_client", "error_description": "Invalid client_id."}"#;
         assert!(matches!(
             oauth_error_from_body(400, body),
-            Error::OAuth { error, description }
-                if error == "invalid_client" && description.as_deref() == Some("Invalid client_id.")
+            Error::OAuth { error: OAuthErrorCode::InvalidClient, description }
+                if description.as_deref() == Some("Invalid client_id.")
         ));
         assert!(matches!(
             oauth_error_from_body(400, br#"{"error":"invalid_grant"}"#),
-            Error::OAuth { error, description: None } if error == "invalid_grant"
+            Error::OAuth {
+                error: OAuthErrorCode::InvalidGrant,
+                description: None
+            }
+        ));
+        // A code this crate does not know keeps its spelling.
+        assert!(matches!(
+            oauth_error_from_body(400, br#"{"error":"slow_down"}"#),
+            Error::OAuth { error: OAuthErrorCode::Unknown(code), .. } if code.as_str() == "slow_down"
         ));
         assert!(matches!(
             oauth_error_from_body(502, b"<html>Bad Gateway</html>"),

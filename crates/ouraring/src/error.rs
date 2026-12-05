@@ -176,8 +176,9 @@ pub enum Error {
     )]
     #[non_exhaustive]
     OAuth {
-        /// The OAuth error code, such as `invalid_grant` or `access_denied`.
-        error: String,
+        /// The OAuth error code, such as `invalid_grant` or `access_denied`;
+        /// [`OAuthErrorCode::as_str`] gives it as Oura sent it.
+        error: OAuthErrorCode,
         /// The human-readable `error_description`, if one was given.
         description: Option<String>,
     },
@@ -185,13 +186,15 @@ pub enum Error {
     /// The stored login cannot be used any more: nothing is stored, there is
     /// no refresh token, or Oura rejected the refresh token.
     #[error(
-        "the Oura login has to be renewed ({reason}); run the OAuth login flow again \
+        "the Oura login has to be renewed ({message}); run the OAuth login flow again \
          (authorize, then exchange the code) and store the new tokens"
     )]
     #[non_exhaustive]
     ReauthRequired {
         /// Why the stored tokens cannot be used.
-        reason: String,
+        reason: ReauthReason,
+        /// The same, for people, with details such as Oura's error code.
+        message: String,
     },
 
     /// The `state` of an authorization redirect differs from the one the
@@ -265,9 +268,10 @@ impl Error {
         }
     }
 
-    pub(crate) fn reauth_required(reason: impl Into<String>) -> Self {
+    pub(crate) fn reauth_required(reason: ReauthReason, message: impl Into<String>) -> Self {
         Self::ReauthRequired {
-            reason: reason.into(),
+            reason,
+            message: message.into(),
         }
     }
 
@@ -289,6 +293,58 @@ impl Error {
         Self::InvalidArgument {
             message: message.into(),
         }
+    }
+}
+
+/// Why [`Error::ReauthRequired`] was returned: what a program can tell the
+/// user, or decide, without reading the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReauthReason {
+    /// The [`TokenStore`](crate::oauth::TokenStore) holds no tokens: the
+    /// user never logged in, or logged out.
+    NoTokensStored,
+    /// The access token has expired (or was rejected) and no refresh token
+    /// is stored to renew it.
+    NoRefreshToken,
+    /// Oura rejected the stored refresh token (`invalid_grant`): it was
+    /// revoked, has expired, or was already spent.
+    RefreshTokenRejected,
+}
+
+crate::models::string_enum! {
+    /// The `error` code of an OAuth error response (RFC 6749 sections 4.1.2.1
+    /// and 5.2, RFC 6750, RFC 7009), as carried by [`Error::OAuth`].
+    ///
+    /// Oura was observed to send `invalid_client` (token endpoint, unknown
+    /// client) and `invalid_token` (revoking a token that is already
+    /// invalid); the other codes are the standard ones.
+    pub enum OAuthErrorCode {
+        /// The request is missing a parameter or is otherwise malformed.
+        InvalidRequest = "invalid_request",
+        /// Client authentication failed: unknown client ID or wrong secret.
+        InvalidClient = "invalid_client",
+        /// The authorization code or refresh token is invalid, expired,
+        /// revoked or was issued to another client.
+        InvalidGrant = "invalid_grant",
+        /// The client may not use this grant type.
+        UnauthorizedClient = "unauthorized_client",
+        /// The grant type is not supported.
+        UnsupportedGrantType = "unsupported_grant_type",
+        /// The requested scope is invalid or exceeds what was granted.
+        InvalidScope = "invalid_scope",
+        /// The user (or the server) denied the authorization request.
+        AccessDenied = "access_denied",
+        /// The server does not support this `response_type`.
+        UnsupportedResponseType = "unsupported_response_type",
+        /// The authorization server hit an unexpected condition.
+        ServerError = "server_error",
+        /// The authorization server is temporarily unavailable.
+        TemporarilyUnavailable = "temporarily_unavailable",
+        /// The token is expired, revoked, malformed or otherwise invalid.
+        InvalidToken = "invalid_token",
+        /// The server cannot revoke this type of token.
+        UnsupportedTokenType = "unsupported_token_type",
     }
 }
 
@@ -411,7 +467,7 @@ mod tests {
                 &["(access_denied)", "login flow"],
             ),
             (
-                Error::reauth_required("no tokens are stored"),
+                Error::reauth_required(ReauthReason::NoTokensStored, "no tokens are stored"),
                 &["no tokens are stored", "login flow again"],
             ),
             (

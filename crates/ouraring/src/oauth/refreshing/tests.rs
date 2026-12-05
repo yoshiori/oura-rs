@@ -9,9 +9,9 @@ use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::*;
-use crate::Client;
 use crate::auth::{ClientSecret, RefreshToken};
 use crate::oauth::{FileTokenStore, MemoryTokenStore};
+use crate::{Client, ReauthReason};
 
 const TOKEN_PATH: &str = "/oauth/token";
 const SLEEP_PATH: &str = "/v2/usercollection/daily_sleep";
@@ -330,7 +330,16 @@ async fn invalid_grant_requires_a_new_login_and_keeps_the_store() {
 
     let err = access(&source).await.unwrap_err();
 
-    assert!(matches!(err, Error::ReauthRequired { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::ReauthRequired {
+                reason: ReauthReason::RefreshTokenRejected,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
     let message = err.to_string();
     assert!(message.contains("invalid_grant"), "{message}");
     assert!(message.contains("login flow again"), "{message}");
@@ -404,12 +413,30 @@ async fn missing_tokens_or_refresh_token_require_a_new_login() {
     let err = access(&source(&server, MemoryTokenStore::new(), &clock))
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::ReauthRequired { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::ReauthRequired {
+                reason: ReauthReason::NoTokensStored,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
     assert!(err.to_string().contains("no tokens are stored"), "{err}");
 
     let store = MemoryTokenStore::with_tokens(tokens("a0", None, expires_in(-1)));
     let err = access(&source(&server, store, &clock)).await.unwrap_err();
-    assert!(matches!(err, Error::ReauthRequired { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::ReauthRequired {
+                reason: ReauthReason::NoRefreshToken,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
     assert!(err.to_string().contains("no refresh token"), "{err}");
 
     assert!(server.received_requests().await.unwrap().is_empty());

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use ouraring::oauth::{App, FileTokenStore, PkceVerifier, RefreshToken, TokenSet, TokenStore};
-use ouraring::{AccessToken, ClientSecret, Error};
+use ouraring::{AccessToken, ClientSecret, Error, OAuthErrorCode};
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -188,8 +188,8 @@ async fn oauth_error_bodies_become_oauth_errors() {
         .unwrap_err();
 
     assert!(
-        matches!(&err, Error::OAuth { error, description, .. }
-            if error == "invalid_client" && description.as_deref() == Some("Invalid client_id.")),
+        matches!(&err, Error::OAuth { error: OAuthErrorCode::InvalidClient, description, .. }
+            if description.as_deref() == Some("Invalid client_id.")),
         "{err:?}"
     );
     for rendered in [err.to_string(), format!("{err:?}")] {
@@ -275,9 +275,19 @@ async fn revoke_reports_a_rejected_token() {
         .unwrap_err();
 
     assert!(
-        matches!(&err, Error::OAuth { error, .. } if error == "invalid_token"),
+        matches!(
+            &err,
+            Error::OAuth {
+                error: OAuthErrorCode::InvalidToken,
+                ..
+            }
+        ),
         "{err:?}"
     );
+    let Error::OAuth { error, .. } = &err else {
+        unreachable!()
+    };
+    assert_eq!(error.as_str(), "invalid_token");
     assert!(!format!("{err} {err:?}").contains("to-revoke"));
 }
 

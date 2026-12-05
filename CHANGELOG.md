@@ -33,10 +33,21 @@ until its first release.
   `default-features = false` now have no TLS backend: plain-http URLs work,
   https requests fail with `Error::Transport`. Migration: with
   `default-features = false`, add `features = ["rustls"]`.
+- `ouraring`: `Error::ReauthRequired` carries `reason: ReauthReason`
+  (`NoTokensStored`, `NoRefreshToken`, `RefreshTokenRejected`) and the
+  human-readable text moved to `message`; `Error::OAuth::error` is an
+  `OAuthErrorCode` instead of a `String`. Migration: match
+  `ReauthRequired { reason: ReauthReason::NoTokensStored, .. }` or read
+  `message` where you read `reason`; match
+  `OAuth { error: OAuthErrorCode::InvalidGrant, .. }` instead of comparing
+  strings, or use `error.as_str()` for the raw code.
 
 ### Added
 
 - `ouraring`: `UnknownValue` (`as_str`, `Display`, `AsRef<str>`).
+- `ouraring`: `ReauthReason` and `OAuthErrorCode` (the RFC 6749 / 6750 / 7009
+  codes, with `Unknown` for others), so callers can branch on errors without
+  comparing strings.
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

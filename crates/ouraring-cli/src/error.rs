@@ -47,9 +47,9 @@ impl fmt::Display for CliError {
             Self::Usage(message) | Self::Other(message) => f.write_str(message),
             // The library's own remedy talks about running the OAuth flow in
             // code; for the CLI that is one command.
-            Self::Oura(ouraring::Error::ReauthRequired { reason, .. }) => write!(
+            Self::Oura(ouraring::Error::ReauthRequired { message, .. }) => write!(
                 f,
-                "not logged in, or the Oura login has expired ({reason}); run `ouraring login`"
+                "not logged in, or the Oura login has expired ({message}); run `ouraring login`"
             ),
             Self::Oura(error @ ouraring::Error::Unauthorized { .. }) => {
                 write!(f, "{error}; with this CLI, run `ouraring login`")

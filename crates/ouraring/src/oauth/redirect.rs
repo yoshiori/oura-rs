@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::pkce::constant_time_eq;
-use crate::{Error, Result};
+use crate::{Error, OAuthErrorCode, Result};
 
 /// Only parses the query of a bare `code=..&state=..` string.
 const PLACEHOLDER_BASE: &str = "http://localhost/";
@@ -29,7 +29,7 @@ pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
     let params = query_params(redirect.trim())?;
     if let Some(error) = params.get("error") {
         return Err(Error::OAuth {
-            error: error.clone(),
+            error: OAuthErrorCode::from(error.as_str()),
             description: params.get("error_description").cloned(),
         });
     }
@@ -134,13 +134,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::OAuth { error, description }
-                if error == "access_denied" && description.as_deref() == Some("User denied access")),
+            matches!(&err, Error::OAuth { error: OAuthErrorCode::AccessDenied, description }
+                if description.as_deref() == Some("User denied access")),
             "{err:?}"
         );
         let err = parse_redirect("error=server_error", STATE).unwrap_err();
         assert!(
-            matches!(&err, Error::OAuth { error, description: None } if error == "server_error"),
+            matches!(
+                &err,
+                Error::OAuth {
+                    error: OAuthErrorCode::ServerError,
+                    description: None
+                }
+            ),
             "{err:?}"
         );
     }

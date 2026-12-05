@@ -6,12 +6,11 @@ use jiff::Timestamp;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::{App, TokenSet, TokenStore};
-use crate::{AccessToken, Error, Result, TokenSource};
+use crate::{AccessToken, Error, OAuthErrorCode, ReauthReason, Result, TokenSource};
 
 /// Refresh this long before the recorded expiry, so that a token does not
 /// expire between being handed out and reaching Oura.
 const DEFAULT_EXPIRY_SKEW: Duration = Duration::from_secs(60);
-const INVALID_GRANT: &str = "invalid_grant";
 
 type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
@@ -186,13 +185,17 @@ impl<S: TokenStore> Refresh<S> {
         // and then our refresh token is spent.
         let Some(stored) = store.load().await? else {
             state.current = None;
-            return Err(Error::reauth_required("no tokens are stored"));
+            return Err(Error::reauth_required(
+                ReauthReason::NoTokensStored,
+                "no tokens are stored",
+            ));
         };
         if self.usable(&stored) {
             return Ok(adopt(&mut state, stored));
         }
         let Some(refresh_token) = stored.refresh_token().cloned() else {
             return Err(Error::reauth_required(
+                ReauthReason::NoRefreshToken,
                 "the access token has expired and no refresh token is stored",
             ));
         };
@@ -212,7 +215,10 @@ impl<S: TokenStore> Refresh<S> {
                 }
                 Ok(adopt(&mut state, refreshed))
             }
-            Err(Error::OAuth { error, description }) if error == INVALID_GRANT => {
+            Err(Error::OAuth {
+                error: error @ OAuthErrorCode::InvalidGrant,
+                description,
+            }) => {
                 // A store without a working lock may have been rotated by
                 // another process between our load and our request.
                 if let Some(latest) = store.load().await?
@@ -221,10 +227,13 @@ impl<S: TokenStore> Refresh<S> {
                 {
                     return Ok(adopt(&mut state, latest));
                 }
-                Err(Error::reauth_required(format!(
-                    "Oura rejected the stored refresh token ({error}{})",
-                    description.map_or_else(String::new, |d| format!(": {d}"))
-                )))
+                Err(Error::reauth_required(
+                    ReauthReason::RefreshTokenRejected,
+                    format!(
+                        "Oura rejected the stored refresh token ({error}{})",
+                        description.map_or_else(String::new, |d| format!(": {d}"))
+                    ),
+                ))
             }
             Err(e) => Err(e),
         }

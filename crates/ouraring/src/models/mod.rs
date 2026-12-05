@@ -281,6 +281,7 @@ mod tests {
         assert_known_values_never_unknown::<WorkoutSource>(WorkoutSource::KNOWN);
         assert_known_values_never_unknown::<Operation>(Operation::KNOWN);
         assert_known_values_never_unknown::<DataType>(DataType::KNOWN);
+        assert_known_values_never_unknown::<crate::OAuthErrorCode>(crate::OAuthErrorCode::KNOWN);
     }
 
     #[test]
