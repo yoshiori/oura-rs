@@ -92,7 +92,10 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 ### Webhooks (`webhook/`)
 
 - `admin.rs`: `Admin`, a second self-contained HTTP user like `oauth::App`
-  (own lazily built `reqwest::Client`, deferred config errors). It sends
+  (own lazily built `reqwest::Client`). Configuration errors surface where
+  they are made: `App::with_endpoints` / `Admin::with_base_url` return
+  `Result`; `new` stays infallible, so empty credentials and a bad user agent
+  fail at call time (like `ClientBuilder::build`). It sends
   `x-client-id` / `x-client-secret` (the secret header marked sensitive),
   never `Authorization`. IDs go through `validate_document_id`. Errors use
   the shared `http::error_from_response` and bodies `http::decode_response`;

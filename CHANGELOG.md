@@ -25,6 +25,10 @@ until its first release.
   no longer compiles. Migration: wrap it, `App::new(id,
   ClientSecret::new(secret), redirect_uri)`; `ClientSecret` is now also
   exported from the crate root.
+- `ouraring`: `oauth::App::with_endpoints` and `webhook::Admin::with_base_url`
+  return `Result<Self>` and reject an invalid URL right away with
+  `Error::InvalidConfig`, instead of storing the error for the first request.
+  Migration: add `?` (or handle the error) after the call.
 
 ### Added
 

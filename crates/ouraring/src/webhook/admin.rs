@@ -24,9 +24,13 @@ const APPLICATIONS_URL: &str = "https://cloud.ouraring.com/oauth/applications";
 ///
 /// Authenticates with the OAuth application's client ID and secret, sent as
 /// the `x-client-id` and `x-client-secret` headers; no user token is
-/// involved. Configuration errors (an invalid base URL, user agent or
-/// credentials) are reported by every call as [`Error::InvalidConfig`],
-/// without sending a request.
+/// involved.
+///
+/// Configuration errors surface where they can be detected:
+/// [`with_base_url`](Self::with_base_url) rejects an invalid URL itself,
+/// while empty or malformed credentials and an invalid user agent are
+/// reported by every call as [`Error::InvalidConfig`], without sending a
+/// request.
 ///
 /// `Debug` redacts the client secret. Cloning is cheap; clones made after the
 /// first request share its connection pool.
@@ -41,7 +45,6 @@ pub struct Admin {
     user_agent: String,
     timeout: Duration,
     base_url: String,
-    base_url_error: Option<String>,
     http: OnceLock<reqwest::Client>,
 }
 
@@ -70,7 +73,6 @@ impl Admin {
             user_agent: DEFAULT_USER_AGENT.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             base_url: DEFAULT_BASE_URL.to_owned(),
-            base_url_error: None,
             http: OnceLock::new(),
         }
     }
@@ -92,21 +94,19 @@ impl Admin {
     /// Overrides the API origin (default `https://api.ouraring.com`), for
     /// tests or proxies. Must be an `http` or `https` URL without
     /// credentials, query or fragment; a path prefix is kept.
-    pub fn with_base_url(mut self, base_url: &str) -> Self {
-        match parse_http_url(base_url) {
-            Ok(url) => {
-                self.base_url = url.as_str().trim_end_matches('/').to_owned();
-                self.base_url_error = None;
-            }
-            Err(why) => {
-                self.base_url = base_url.to_owned();
-                self.base_url_error = Some(format!(
-                    "the webhook base URL {base_url:?} {why}; pass an http(s) origin such as \
-                     {DEFAULT_BASE_URL}"
-                ));
-            }
-        }
-        self
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if `base_url` is not such a URL.
+    pub fn with_base_url(mut self, base_url: &str) -> Result<Self> {
+        let url = parse_http_url(base_url).map_err(|why| {
+            Error::invalid_config(format!(
+                "the webhook base URL {base_url:?} {why}; pass an http(s) origin such as \
+                 {DEFAULT_BASE_URL}"
+            ))
+        })?;
+        self.base_url = url.as_str().trim_end_matches('/').to_owned();
+        Ok(self)
     }
 
     /// The application's client ID.
@@ -198,9 +198,6 @@ impl Admin {
     /// Checks the configuration and returns the HTTP client and the two
     /// credential headers.
     fn prepare(&self) -> Result<(&reqwest::Client, HeaderValue, HeaderValue)> {
-        if let Some(message) = &self.base_url_error {
-            return Err(Error::invalid_config(message.clone()));
-        }
         let client_id = credential_header(&self.client_id, "client ID")?;
         let mut client_secret =
             credential_header(self.client_secret.expose_secret(), "client secret")?;
@@ -292,7 +289,8 @@ mod tests {
     #[test]
     fn base_url_is_validated_and_normalized() {
         let admin = Admin::new("id", ClientSecret::new("secret"))
-            .with_base_url("http://127.0.0.1:8080/proxy/");
+            .with_base_url("http://127.0.0.1:8080/proxy/")
+            .unwrap();
         assert_eq!(admin.base_url, "http://127.0.0.1:8080/proxy");
         assert!(admin.prepare().is_ok());
         for bad in [
@@ -304,15 +302,10 @@ mod tests {
         ] {
             let err = Admin::new("id", ClientSecret::new("secret"))
                 .with_base_url(bad)
-                .prepare()
                 .unwrap_err();
             assert!(matches!(err, Error::InvalidConfig { .. }), "{bad}: {err:?}");
             assert!(err.to_string().contains("base URL"), "{err}");
         }
-        let fixed = Admin::new("id", ClientSecret::new("secret"))
-            .with_base_url("nope")
-            .with_base_url(DEFAULT_BASE_URL);
-        assert!(fixed.prepare().is_ok());
     }
 
     #[test]

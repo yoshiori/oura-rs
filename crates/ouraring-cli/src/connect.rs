@@ -31,7 +31,7 @@ pub fn app(config: &Config, env: &Env) -> Result<App, CliError> {
         authorize.unwrap_or(DEFAULT_AUTHORIZE_URL),
         token.unwrap_or(DEFAULT_TOKEN_URL),
         revoke.unwrap_or(DEFAULT_REVOKE_URL),
-    ))
+    )?)
 }
 
 /// A client for the user's data, refreshing the stored tokens as needed.

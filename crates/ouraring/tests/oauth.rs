@@ -27,6 +27,7 @@ fn app(server: &MockServer) -> App {
         &format!("{uri}{TOKEN_PATH}"),
         &format!("{uri}{REVOKE_PATH}"),
     )
+    .expect("valid test endpoints")
 }
 
 fn token_response() -> ResponseTemplate {
@@ -158,6 +159,7 @@ async fn default_user_agent_is_sent() {
     let uri = server.uri();
     App::new("id", ClientSecret::new("secret"), REDIRECT_URI)
         .with_endpoints(&uri, &format!("{uri}{TOKEN_PATH}"), &uri)
+        .unwrap()
         .refresh(&RefreshToken::new("r"))
         .await
         .unwrap();
@@ -288,6 +290,7 @@ async fn transport_errors_do_not_leak_the_revoked_token() {
             "http://127.0.0.1:9",
             "http://127.0.0.1:9/r",
         )
+        .unwrap()
         .with_timeout(Duration::from_secs(5));
     let err = app
         .revoke(&AccessToken::new("to-revoke"))

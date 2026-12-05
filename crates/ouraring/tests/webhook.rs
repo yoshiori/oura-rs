@@ -22,6 +22,7 @@ fn admin(server: &MockServer) -> Admin {
         .with_user_agent(USER_AGENT)
         .with_timeout(TEST_TIMEOUT)
         .with_base_url(&server.uri())
+        .expect("the mock server's URI is valid")
 }
 
 fn subscription_json() -> Value {
@@ -365,18 +366,15 @@ async fn invalid_ids_send_no_request() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn invalid_base_url_is_a_config_error_without_a_request() {
-    let server = MockServer::start().await;
-    let admin = Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET))
-        .with_timeout(TEST_TIMEOUT)
-        .with_base_url(&format!("{}?x=1", server.uri()));
-
-    let err = admin.list().await.unwrap_err();
+#[test]
+fn invalid_base_url_is_rejected_when_set() {
+    let err = Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET))
+        .with_base_url("http://127.0.0.1:1/?x=1")
+        .unwrap_err();
 
     assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
+    assert!(err.to_string().contains("base URL"), "{err}");
     assert!(!err.to_string().contains(CLIENT_SECRET), "{err}");
-    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -389,7 +387,9 @@ async fn base_url_path_prefix_is_kept() {
         ResponseTemplate::new(200).set_body_json(json!([])),
     )
     .await;
-    let admin = admin(&server).with_base_url(&format!("{}/proxy/", server.uri()));
+    let admin = admin(&server)
+        .with_base_url(&format!("{}/proxy/", server.uri()))
+        .unwrap();
 
     assert!(admin.list().await.unwrap().is_empty());
 }

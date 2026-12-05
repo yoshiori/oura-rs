@@ -63,6 +63,7 @@ fn app(server: &MockServer) -> App {
         &format!("{uri}{TOKEN_PATH}"),
         &format!("{uri}/oauth/revoke"),
     )
+    .expect("valid test endpoints")
 }
 
 fn source<S: TokenStore>(

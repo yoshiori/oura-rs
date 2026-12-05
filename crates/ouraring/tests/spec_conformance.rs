@@ -757,7 +757,8 @@ async fn webhook_operations_match_the_spec() {
         .await;
     let admin = Admin::new("id", ClientSecret::new("secret"))
         .with_timeout(std::time::Duration::from_secs(5))
-        .with_base_url(&server.uri());
+        .with_base_url(&server.uri())
+        .unwrap();
     let create =
         CreateSubscription::new("https://example.com", "t", Operation::Create, DataType::Tag);
     // Only the requests matter here; an empty 204 does not decode.

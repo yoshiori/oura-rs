@@ -24,9 +24,13 @@ const REVOKE_URL: &str = "https://api.ouraring.com/oauth/revoke";
 /// [`authorize`](Self::authorize) builds the URL to send the user to,
 /// [`exchange_code`](Self::exchange_code) turns the code from the redirect
 /// into tokens, [`refresh`](Self::refresh) renews them and
-/// [`revoke`](Self::revoke) ends the grant. Configuration errors (an invalid
-/// endpoint or user agent) are reported by those methods as
-/// [`Error::InvalidConfig`].
+/// [`revoke`](Self::revoke) ends the grant.
+///
+/// Configuration errors surface where they can be detected:
+/// [`with_endpoints`](Self::with_endpoints) rejects an invalid URL itself,
+/// while an empty client ID or redirect URI and an invalid user agent are
+/// reported by each of those methods as [`Error::InvalidConfig`], before any
+/// request is sent.
 ///
 /// `Debug` redacts the client secret. Cloning is cheap enough to do per login.
 ///
@@ -44,7 +48,6 @@ pub struct App {
     authorize_url: String,
     token_url: String,
     revoke_url: String,
-    endpoint_error: Option<String>,
     http: OnceLock<reqwest::Client>,
 }
 
@@ -89,7 +92,6 @@ impl App {
             authorize_url: AUTHORIZE_URL.to_owned(),
             token_url: TOKEN_URL.to_owned(),
             revoke_url: REVOKE_URL.to_owned(),
-            endpoint_error: None,
             http: OnceLock::new(),
         }
     }
@@ -111,34 +113,31 @@ impl App {
 
     /// Overrides Oura's OAuth endpoints, for tests or proxies. Each must be an
     /// `http` or `https` URL without credentials, query or fragment.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] naming the first URL that is not such a URL.
     pub fn with_endpoints(
         mut self,
         authorize_url: &str,
         token_url: &str,
         revoke_url: &str,
-    ) -> Self {
-        self.endpoint_error = None;
-        for (name, url) in [
-            ("authorize", authorize_url),
-            ("token", token_url),
-            ("revoke", revoke_url),
+    ) -> Result<Self> {
+        for (name, url, example) in [
+            ("authorize", authorize_url, AUTHORIZE_URL),
+            ("token", token_url, TOKEN_URL),
+            ("revoke", revoke_url, REVOKE_URL),
         ] {
-            if let Err(why) = parse_http_url(url) {
-                self.endpoint_error = Some(format!(
-                    "the {name} URL {url:?} {why}; pass an http(s) URL such as {}",
-                    match name {
-                        "authorize" => AUTHORIZE_URL,
-                        "token" => TOKEN_URL,
-                        _ => REVOKE_URL,
-                    }
-                ));
-                break;
-            }
+            parse_http_url(url).map_err(|why| {
+                Error::invalid_config(format!(
+                    "the {name} URL {url:?} {why}; pass an http(s) URL such as {example}"
+                ))
+            })?;
         }
         self.authorize_url = authorize_url.to_owned();
         self.token_url = token_url.to_owned();
         self.revoke_url = revoke_url.to_owned();
-        self
+        Ok(self)
     }
 
     /// The application's client ID.
@@ -162,7 +161,7 @@ impl App {
         let state = random_token()?;
         let pkce_verifier = PkceVerifier::generate()?;
         let mut url = reqwest::Url::parse(&self.authorize_url)
-            .expect("the authorize URL was validated by check_config");
+            .expect("the authorize URL is the default or was validated by with_endpoints");
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.client_id)
@@ -280,9 +279,6 @@ impl App {
     }
 
     fn check_config(&self) -> Result<()> {
-        if let Some(message) = &self.endpoint_error {
-            return Err(Error::invalid_config(message.clone()));
-        }
         if self.client_id.trim().is_empty() {
             return Err(Error::invalid_config(
                 "the OAuth client ID is empty; copy it from https://cloud.ouraring.com/oauth/applications",
@@ -475,31 +471,47 @@ mod tests {
     }
 
     #[test]
-    fn invalid_configuration_is_reported_on_use() {
-        let bad = app().with_endpoints(
-            "https://cloud.ouraring.com/oauth/authorize",
-            "ftp://example.com/token",
-            "https://api.ouraring.com/oauth/revoke",
-        );
-        let err = bad.authorize(Scope::ALL).unwrap_err();
+    fn invalid_endpoints_are_rejected_by_with_endpoints() {
+        let err = app()
+            .with_endpoints(AUTHORIZE_URL, "ftp://example.com/token", REVOKE_URL)
+            .unwrap_err();
         assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
         assert!(err.to_string().contains("token URL"), "{err}");
-        for bad_url in [
-            "not a url",
-            "https://a.example/t?x=1",
-            "https://u:p@a.example/t",
+        for (urls, name) in [
+            (["not a url", TOKEN_URL, REVOKE_URL], "authorize URL"),
+            (
+                [AUTHORIZE_URL, "https://a.example/t?x=1", REVOKE_URL],
+                "token URL",
+            ),
+            (
+                [AUTHORIZE_URL, TOKEN_URL, "https://u:p@a.example/t"],
+                "revoke URL",
+            ),
         ] {
-            let err = app()
-                .with_endpoints(bad_url, TOKEN_URL, REVOKE_URL)
-                .authorize(Scope::ALL)
-                .unwrap_err();
+            let err = app().with_endpoints(urls[0], urls[1], urls[2]).unwrap_err();
             assert!(
                 matches!(err, Error::InvalidConfig { .. }),
-                "{bad_url}: {err:?}"
+                "{urls:?}: {err:?}"
             );
+            assert!(err.to_string().contains(name), "{err}");
         }
-        let fixed = bad.with_endpoints(AUTHORIZE_URL, TOKEN_URL, REVOKE_URL);
-        assert!(fixed.authorize(Scope::ALL).is_ok());
+        let app = app()
+            .with_endpoints(
+                "http://127.0.0.1:1/authorize",
+                "http://127.0.0.1:1/token",
+                "http://127.0.0.1:1/revoke",
+            )
+            .unwrap();
+        assert!(
+            app.authorize(Scope::ALL)
+                .unwrap()
+                .url()
+                .starts_with("http://127.0.0.1:1/authorize?")
+        );
+    }
+
+    #[test]
+    fn invalid_credentials_and_user_agent_are_reported_on_use() {
         let err = app()
             .with_user_agent("bad\nagent")
             .authorize(Scope::ALL)
