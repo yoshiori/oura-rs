@@ -53,3 +53,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New errors: `Error::OAuth`, `Error::ReauthRequired`, `Error::StateMismatch`,
     `Error::TokenStore` (with `Error::token_store`).
   - The `oauth_login` example.
+- `ouraring::webhook`: webhook subscription management (`/v2/webhook/subscription`).
+  - `Admin`, authenticated with the application's client ID and secret
+    (`x-client-id` / `x-client-secret`): `list`, `create`, `get`, `update`,
+    `renew`, `delete`. Subscription IDs are allow-listed before they enter the
+    path; HTTP 429 is returned as `Error::RateLimited` without retrying.
+  - `Subscription`, the `Operation` and `DataType` enums, and the request types
+    `CreateSubscription` / `UpdateSubscription` (verification token redacted in `Debug`).
+  - `challenge_response` for the callback URL's verification request.
+  - The spec test also checks the request bodies and the `/v2/webhook` operations.
+
+### Changed
+
+- `Error::Unauthorized` and `Error::Forbidden` messages also name the webhook
+  causes (wrong client credentials; unknown subscription ID, which Oura answers with 403).
