@@ -187,7 +187,8 @@ Failure messages name the schema and the field path.
 - Structs: `#[non_exhaustive]`, `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]`,
   public fields documented with the spec's `description`, plus a private
   `#[serde(flatten)] extra: serde_json::Map<String, Value>` exposed through
-  `impl_extra!`. No `skip_serializing_if`. No `Eq`/`Hash` on anything with `f64`,
+  `impl_extra!`. No `skip_serializing_if`: absent fields serialize as `null`,
+  a documented 1.x promise pinned by a golden test in `models/mod.rs`. No `Eq`/`Hash` on anything with `f64`,
   no `Default` on response types.
 - String enums: the `string_enum!` macro only (adds `Unknown(UnknownValue)`, `as_str`,
   `Display`, `FromStr`, `From<&str>`, serde through the string). No `#[serde(untagged)]`.
@@ -201,6 +202,34 @@ where each came from. Record sandbox responses with
 `curl -A "ouraring-dev/0.1" -H "Authorization: Bearer sandbox" "https://api.ouraring.com/v2/sandbox/usercollection/<path>"`.
 The sandbox needs any non-empty bearer token, never paginates, has no
 `personal_info`, and (as of 2026-12-05) answers 500 to every get-by-ID.
+
+### Errors (`error.rs`)
+
+- `Display` and `Error` are written by hand (no `thiserror`): `Transport`,
+  `TokenSource` and `TokenStore` name the wrapped error's message, and
+  `source()` returns *its* source, so a chain walk prints each message once;
+  `Decode` shows only the path and returns the serde error from `source()`.
+- `Display` texts are not stable API. Anything a caller may branch on gets a
+  field: `ReauthReason`, `OAuthErrorCode`, `CredentialKind`.
+- All variants are `#[non_exhaustive]`. The only public constructors are
+  `token_source` / `token_store`, for trait implementors; none are added for
+  downstream tests.
+- Every fallible public function has `# Errors` (clippy `missing_errors_doc`);
+  link to `Error#errors-of-a-request` instead of repeating the list.
+
+### Design decisions kept for 1.0
+
+Settled; do not change without a new decision:
+
+- `Raw::get` / `Raw::list` take `query: &[(&str, &str)]`: simple and explicit,
+  and a generic parameter would break type inference for `&[]`.
+- `OffsetDateTime` keeps its name; its equality semantics are documented.
+- Model fields named `type` stay `r#type`, so Rust names equal JSON names.
+- `TokenSource` / `TokenStore` stay RPITIT traits open for implementation
+  (not dyn-compatible; an enum wrapper is the answer, as their docs show).
+- `Pages` has no `Stream` impl; a future `stream` feature will add
+  `into_stream()` instead of pulling in `futures-core` by default.
+- Document and subscription IDs stay `&str` (no newtype).
 
 ## CLI architecture (`crates/ouraring-cli/src/`)
 
