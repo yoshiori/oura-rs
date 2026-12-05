@@ -14,6 +14,7 @@ mod login;
 mod output;
 mod plan;
 mod run;
+mod sync;
 
 use std::io::{self, BufWriter, IsTerminal as _, Write as _};
 use std::process::ExitCode;
@@ -24,10 +25,16 @@ use crate::error::CliError;
 
 fn main() -> ExitCode {
     let cli = cli::Cli::parse();
-    let now = jiff::ZonedDateTime::now();
+    let env = config::Env::from_process();
+    let now = match config::now_override(&env) {
+        Ok(Some(now)) => now.to_zoned_datetime(jiff::tz::TimeZone::system()),
+        Ok(None) => jiff::ZonedDateTime::now(),
+        Err(error) => return report(&error),
+    };
     let ctx = run::Context {
-        env: config::Env::from_process(),
+        env,
         today: now.date(),
+        now: now.timestamp(),
         tz: now.time_zone().clone(),
         pretty: io::stdout().is_terminal(),
     };

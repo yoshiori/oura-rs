@@ -3,6 +3,7 @@
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use ouraring::Client;
@@ -14,12 +15,14 @@ use crate::data;
 use crate::error::CliError;
 use crate::login::{self, LoginOptions};
 use crate::plan::{self, Days};
+use crate::sync;
 
 /// What the commands need from the outside world, captured once in `main`.
 #[derive(Debug, Clone)]
 pub struct Context {
     pub env: Env,
     pub today: Date,
+    pub now: Timestamp,
     pub tz: TimeZone,
     /// Whether stdout is a terminal: single documents are pretty-printed then.
     pub pretty: bool,
@@ -84,6 +87,23 @@ pub async fn run(cli: Cli, ctx: &Context, io: Io<'_>) -> Result<(), CliError> {
             let (path, query) = plan::plan_raw(&path, &params)?;
             let client = client(cli.sandbox, &ctx.env, stderr)?;
             data::get(&client, &path, &query, stdout, ctx.pretty).await
+        }
+        Command::Sync {
+            out,
+            since,
+            endpoints,
+            full,
+            quiet,
+        } => {
+            // Usage errors first, before the directory is created or locked.
+            let targets = sync::plan::select(&endpoints)?;
+            let today = sync::plan::Today::at(ctx.now, &ctx.tz);
+            let options = sync::plan::Options { since, full };
+            sync::plan::check_options(options, today)?;
+            let out = sync::open(&out)?;
+            let planned = sync::prepare(&out, &targets, options, today)?;
+            let client = client(cli.sandbox, &ctx.env, stderr)?;
+            sync::run(&client, &out, planned, cli.sandbox, quiet, stderr).await
         }
     }
 }

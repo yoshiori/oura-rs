@@ -1,5 +1,7 @@
 //! Command-line arguments. The help texts are the user documentation.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use jiff::civil::Date;
 
@@ -136,7 +138,76 @@ pub enum Command {
         #[arg(value_name = "KEY=VALUE")]
         params: Vec<String>,
     },
+
+    /// Keep a local copy of your Oura data as JSON Lines files
+    ///
+    /// Fetches what is new since the last run and merges it into the files
+    /// under --out, for other tools to read. Safe to run from a timer, to
+    /// interrupt, and to run twice at once. Prints nothing on stdout; one
+    /// line per endpoint and a summary go to stderr.
+    #[command(after_help = SYNC_AFTER_HELP)]
+    Sync {
+        /// The directory to keep the files in (created if missing)
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+
+        /// First day to fetch, YYYY-MM-DD. Required when an endpoint has
+        /// nothing stored yet and with --full; on later runs it can only move
+        /// the start earlier (backfill)
+        #[arg(long, value_name = "DATE", value_parser = parse_date)]
+        since: Option<Date>,
+
+        /// Sync only these endpoints, comma-separated [default: all but
+        /// personal_info]
+        #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+        endpoints: Vec<String>,
+
+        /// Ignore what is stored and refetch everything from --since (still
+        /// merged by ID, so nothing stored before --since is lost)
+        #[arg(long, requires = "since")]
+        full: bool,
+
+        /// Print nothing when every endpoint succeeds (failures are still
+        /// reported)
+        #[arg(long, short)]
+        quiet: bool,
+    },
 }
+
+const SYNC_AFTER_HELP: &str = "\
+Files (directories 0700, files 0600):
+  <DIR>/<endpoint>.jsonl          daily collections and ring_configuration:
+                                  one document per line, one line per `id`,
+                                  sorted by day (start_day for enhanced_tag
+                                  and rest_mode_period) then id;
+                                  ring_configuration by id
+  <DIR>/heartrate/YYYY-MM-DD.jsonl  time series, one file per UTC day,
+  <DIR>/ring_battery_level/...      sorted by timestamp
+  File names use Oura's spelling (vO2_max.jsonl). Each line is the document
+  as Oura sent it, as compact JSON, unknown fields included.
+
+What is fetched:
+  Every endpoint but personal_info, which is never synced: it is personal
+  identifying data (`ouraring list personal_info` prints it).
+  First run: from --since through today. Later runs: from 7 days before the
+  newest stored day (series: 2 UTC days before the newest day file) through
+  today, because Oura revises recent days. ring_configuration is fetched
+  whole every time. A refetched document replaces the stored one with the
+  same id; a series day is replaced by what Oura now has for it, while
+  samples outside the requested time stay.
+
+Safety:
+  Every file is replaced atomically (written to a temporary file, flushed,
+  renamed), so readers always see a complete file. A run holds a lock on
+  <DIR>/.ouraring-sync.lock; a second run fails at once instead of waiting.
+  An endpoint that fails (missing scope, corrupt stored line) is reported
+  and its files are left as they were; the others still sync and the exit
+  status is 1. Oura's rate limit or a rejected login stops the run.
+
+Examples:
+  ouraring sync --out ~/oura --since 2026-01-01   # first run
+  ouraring sync --out ~/oura --quiet              # daily, from a timer
+  ouraring sync --out ~/oura --endpoints daily_readiness,heartrate";
 
 /// Parses a date written exactly as `YYYY-MM-DD`.
 fn parse_date(value: &str) -> Result<Date, String> {
@@ -194,6 +265,44 @@ mod tests {
         let before = Cli::try_parse_from(["ouraring", "--sandbox", "list", "tag"]).unwrap();
         let after = Cli::try_parse_from(["ouraring", "list", "tag", "--sandbox"]).unwrap();
         assert!(before.sandbox && after.sandbox);
+    }
+
+    #[test]
+    fn sync_options_parse_and_full_requires_since() {
+        let cli = Cli::try_parse_from([
+            "ouraring",
+            "sync",
+            "--out",
+            "/data/oura",
+            "--endpoints",
+            "daily_sleep,heartrate",
+            "--since",
+            "2026-11-01",
+            "--full",
+            "-q",
+        ])
+        .unwrap();
+        let Command::Sync {
+            out,
+            since,
+            endpoints,
+            full,
+            quiet,
+        } = cli.command
+        else {
+            panic!("not sync");
+        };
+        assert_eq!(out, PathBuf::from("/data/oura"));
+        assert_eq!(since, Some(date(2026, 11, 1)));
+        assert_eq!(endpoints, ["daily_sleep", "heartrate"]);
+        assert!(full && quiet);
+        assert!(Cli::try_parse_from(["ouraring", "sync", "--out", "x", "--full"]).is_err());
+        assert!(Cli::try_parse_from(["ouraring", "sync"]).is_err());
+    }
+
+    #[test]
+    fn sync_help_names_personal_info_as_never_synced() {
+        assert!(SYNC_AFTER_HELP.contains("personal_info, which is never synced"));
     }
 
     #[test]
