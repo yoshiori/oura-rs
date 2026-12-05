@@ -16,10 +16,14 @@ type Query = Vec<(String, String)>;
 /// everything. Pages are fetched in order by following Oura's `next_token`;
 /// a [datetime series](crate::Series) also walks its 30-day windows in order.
 ///
-/// After an error, calling again retries the same request.
+/// The methods can be mixed freely and never skip or repeat an item: if
+/// `next` has buffered the rest of a page, `next_page` first returns those
+/// buffered items as a page of their own, without an HTTP request.
 ///
-/// Do not mix `next_page` with `next`: items that `next` has buffered are
-/// only returned by `next` and `all`.
+/// After an HTTP or decoding error, calling again retries the same request.
+/// If Oura answers with the same `next_token` that was just sent, the pager
+/// returns [`Error::InvalidResponse`] instead of requesting that page forever,
+/// and is finished afterwards.
 pub struct Pages<T> {
     client: Client,
     path: String,
@@ -78,6 +82,12 @@ impl<T> Pages<T> {
         }
     }
 
+    fn finish(&mut self) {
+        self.windows.clear();
+        self.current = None;
+        self.next_token = None;
+    }
+
     pub(crate) fn failed(client: Client, error: Error) -> Self {
         let mut pages = Self::new(client, String::new(), Vec::new());
         pages.pending_error = Some(error);
@@ -86,11 +96,21 @@ impl<T> Pages<T> {
 }
 
 impl<T: DeserializeOwned> Pages<T> {
-    /// Fetches the next page with one HTTP request, or returns `None` when
-    /// the list is exhausted.
+    /// Returns the next page, or `None` when the list is exhausted.
+    ///
+    /// Normally this is one HTTP request. If [`next`](Self::next) has
+    /// buffered items, they are returned first as a page without a request;
+    /// its [`next_token`](Page::next_token) is the token of the page that
+    /// will be requested next, if any.
     pub async fn next_page(&mut self) -> Result<Option<Page<T>>> {
         if let Some(error) = self.pending_error.take() {
             return Err(error);
+        }
+        if !self.buffer.is_empty() {
+            return Ok(Some(Page {
+                items: self.buffer.drain(..).collect(),
+                next_token: self.next_token.clone(),
+            }));
         }
         let mut query = match &self.current {
             Some(query) => query.clone(),
@@ -106,7 +126,17 @@ impl<T: DeserializeOwned> Pages<T> {
             query.push(("next_token".to_owned(), token.clone()));
         }
         let response: ListResponse<T> = self.client.get_json(&self.path, &query).await?;
-        self.next_token = response.next_token.filter(|token| !token.is_empty());
+        let next_token = response.next_token.filter(|token| !token.is_empty());
+        if next_token.is_some() && next_token == self.next_token {
+            self.finish();
+            return Err(Error::InvalidResponse {
+                message: "Oura returned the same pagination token that was just sent, so \
+                          paging was stopped to avoid an endless loop; retry later, and \
+                          report it if it persists"
+                    .to_owned(),
+            });
+        }
+        self.next_token = next_token;
         if self.next_token.is_none() {
             self.current = None;
         }

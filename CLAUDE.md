@@ -40,7 +40,10 @@ One small module per concern:
   `DynTokenSource` that type-erases a source (boxed futures) so `Client` is not generic
 - `retry.rs`: `RetryPolicy` (HTTP 429 handling)
 - `error.rs`: `Error`, `ValidationIssue`, `Result`
-- `pages.rs`: `Pages<T>` / `Page<T>`, the lazy pager that follows `next_token`
+- `pages.rs`: `Pages<T>` / `Page<T>`, the lazy pager that follows `next_token`.
+  `next_page` returns items buffered by `next` before requesting more; a
+  response that repeats the token just sent ends paging with `Error::InvalidResponse`.
+  Paging tests wrap calls in `within_test_timeout` so a looping pager fails instead of hanging
 - `endpoint.rs`: `Document` / `Sample` (sealed), `Collection<T>`, `Series<T>`, `Raw`,
   and the allow-lists for document IDs and raw paths
 - `range.rs`: `DateRange`, `DateTimeRange`, and the 30-day window split

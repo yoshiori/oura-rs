@@ -60,6 +60,14 @@ fn header<'a>(request: &'a Request, name: &str) -> &'a str {
     request.headers.get(name).unwrap().to_str().unwrap()
 }
 
+/// Paging bugs tend to loop forever; fail the test instead of hanging.
+async fn within_test_timeout<T>(future: impl std::future::Future<Output = T>) -> T {
+    const PAGING_TEST_TIMEOUT: Duration = Duration::from_secs(5);
+    tokio::time::timeout(PAGING_TEST_TIMEOUT, future)
+        .await
+        .expect("paging did not finish in time; is it looping?")
+}
+
 async fn requests(server: &MockServer) -> Vec<Request> {
     server.received_requests().await.unwrap()
 }
@@ -70,25 +78,33 @@ async fn pages_follow_next_token() {
     Mock::given(path(SLEEP_PATH))
         .and(query_param_is_missing("next_token"))
         .respond_with(sleep_page(&["a", "b"], Some("t1")))
+        // Answer page 1 only once: a pager that forgets to send `next_token`
+        // then gets a 404 and fails fast instead of looping.
+        .up_to_n_times(1)
+        .expect(1)
         .mount(&server)
         .await;
     Mock::given(path(SLEEP_PATH))
         .and(query_param("next_token", "t1"))
         .respond_with(sleep_page(&["c"], Some("t2")))
+        .expect(1)
         .mount(&server)
         .await;
     Mock::given(path(SLEEP_PATH))
         .and(query_param("next_token", "t2"))
         .respond_with(sleep_page(&["d"], None))
+        .expect(1)
         .mount(&server)
         .await;
 
-    let days = client(&server)
-        .daily_sleep()
-        .list(date(2026, 11, 1)..=date(2026, 11, 7))
-        .all()
-        .await
-        .unwrap();
+    let days = within_test_timeout(
+        client(&server)
+            .daily_sleep()
+            .list(date(2026, 11, 1)..=date(2026, 11, 7))
+            .all(),
+    )
+    .await
+    .unwrap();
 
     let ids: Vec<&str> = days.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(ids, ["a", "b", "c", "d"]);
@@ -102,6 +118,58 @@ async fn pages_follow_next_token() {
             pairs(&[range[0], range[1], ("next_token", "t2")]),
         ]
     );
+}
+
+#[tokio::test]
+async fn repeated_next_token_stops_paging() {
+    let server = MockServer::start().await;
+    Mock::given(path(SLEEP_PATH))
+        .respond_with(sleep_page(&["a"], Some("same")))
+        .mount(&server)
+        .await;
+    let mut pages = client(&server).daily_sleep().list(..);
+
+    let err = within_test_timeout(async {
+        while pages.next_page().await?.is_some() {}
+        Ok(())
+    })
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, Error::InvalidResponse { .. }), "{err:?}");
+    assert!(err.to_string().contains("endless loop"), "{err}");
+    assert_eq!(err.status(), None);
+    // The pager is finished and does not request the same page again.
+    assert!(pages.next_page().await.unwrap().is_none());
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn next_page_returns_items_buffered_by_next_first() {
+    let server = MockServer::start().await;
+    Mock::given(path(SLEEP_PATH))
+        .and(query_param_is_missing("next_token"))
+        .respond_with(sleep_page(&["a", "b"], Some("t1")))
+        .mount(&server)
+        .await;
+    Mock::given(path(SLEEP_PATH))
+        .and(query_param("next_token", "t1"))
+        .respond_with(sleep_page(&["c"], None))
+        .mount(&server)
+        .await;
+    let mut pages = client(&server).daily_sleep().list(..);
+
+    assert_eq!(pages.next().await.unwrap().unwrap().id, "a");
+    let buffered = pages.next_page().await.unwrap().unwrap();
+    let ids: Vec<&str> = buffered.items().iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["b"]);
+    assert_eq!(buffered.next_token(), Some("t1"));
+    assert_eq!(requests(&server).await.len(), 1);
+
+    let last = pages.next_page().await.unwrap().unwrap();
+    assert_eq!(last.items()[0].id, "c");
+    assert!(pages.next().await.unwrap().is_none());
+    assert_eq!(requests(&server).await.len(), 2);
 }
 
 #[tokio::test]
@@ -221,10 +289,7 @@ async fn series_splits_long_ranges_into_thirty_day_windows() {
 
     let start: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
     let end = start + SignedDuration::from_hours(24 * 61);
-    let samples = client(&server)
-        .heartrate()
-        .list(start..end)
-        .all()
+    let samples = within_test_timeout(client(&server).heartrate().list(start..end).all())
         .await
         .unwrap();
 
@@ -813,12 +878,14 @@ async fn raw_list_follows_next_token() {
         )
         .mount(&server)
         .await;
-    let items = client(&server)
-        .raw()
-        .list("/v2/usercollection/tag", &[("start_date", "2026-11-01")])
-        .all()
-        .await
-        .unwrap();
+    let items = within_test_timeout(
+        client(&server)
+            .raw()
+            .list("/v2/usercollection/tag", &[("start_date", "2026-11-01")])
+            .all(),
+    )
+    .await
+    .unwrap();
     assert_eq!(items, [json!(1), json!(2), json!(3)]);
     let queries: Vec<_> = requests(&server).await.iter().map(query_of).collect();
     assert_eq!(

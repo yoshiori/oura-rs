@@ -126,6 +126,15 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    /// A successful response broke the API's protocol, such as a list that
+    /// repeated the pagination token it was sent.
+    #[error("invalid response from Oura: {message}")]
+    #[non_exhaustive]
+    InvalidResponse {
+        /// What was wrong and what to do about it.
+        message: String,
+    },
+
     /// The client configuration is invalid.
     #[error("invalid client configuration: {message}")]
     #[non_exhaustive]
@@ -326,6 +335,13 @@ mod tests {
         assert_eq!(Error::NotFound { detail: detail() }.status(), Some(404));
         assert_eq!(Error::BadRequest { detail: detail() }.status(), Some(400));
         assert_eq!(Error::Validation { errors: vec![] }.status(), Some(422));
+        assert_eq!(
+            Error::InvalidResponse {
+                message: String::new()
+            }
+            .status(),
+            None
+        );
         assert_eq!(
             Error::Api {
                 status: 502,

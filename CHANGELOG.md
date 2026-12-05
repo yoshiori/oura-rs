@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Client::sandbox()` for Oura's fake-data sandbox.
   - A shared request pipeline: one token renewal on HTTP 401, `Retry-After`
     handling on HTTP 429, and typed `Error`s whose messages state cause and remedy.
-  - Lazy pagination with `Pages` / `Page`, following `next_token`.
+  - Lazy pagination with `Pages` / `Page`, following `next_token`; a repeated
+    token stops paging with `Error::InvalidResponse` instead of looping.
   - `Collection` (date collections: list by date range, get by ID), `Series`
     (datetime series: list in 30-day windows, latest sample) and `Raw`
     (untyped JSON for any path).
