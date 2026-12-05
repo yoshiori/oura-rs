@@ -27,6 +27,70 @@ pub trait Sample: sealed::Sealed + DeserializeOwned + Send + 'static {
     const PATH: &'static str;
 }
 
+/// A model served by a listing such as ring configuration: listed without a
+/// date or time range, and fetched by document ID. Implemented by this
+/// crate's models only.
+pub trait Record: sealed::Sealed + DeserializeOwned + Send + 'static {
+    /// The collection name in the URL, such as `ring_configuration`.
+    const PATH: &'static str;
+}
+
+/// How an endpoint is queried, which decides the [`Client`] handle it gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EndpointKind {
+    /// Listed by date range and fetched by ID: a [`Collection`].
+    Collection,
+    /// Listed by datetime range in 30-day windows: a [`Series`].
+    Series,
+    /// Listed without a range and fetched by ID: a [`Listing`].
+    Listing,
+    /// A single object, not a list, such as [`Client::personal_info`].
+    Single,
+}
+
+/// One endpoint under `/v2/usercollection`, as listed in [`ENDPOINTS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct EndpointInfo {
+    /// The path segment after `/v2/usercollection/`, spelled as Oura spells
+    /// it (`vO2_max`). The [`Client`] method has the same name in lower case
+    /// ([`Client::vo2_max`]).
+    pub name: &'static str,
+    /// How the endpoint is queried.
+    pub kind: EndpointKind,
+}
+
+const fn endpoint(name: &'static str, kind: EndpointKind) -> EndpointInfo {
+    EndpointInfo { name, kind }
+}
+
+/// Every endpoint under `/v2/usercollection` that this crate has a typed
+/// [`Client`] method for, in alphabetical order of the path.
+///
+/// Meant for tools that work on endpoints by name, such as a CLI.
+pub const ENDPOINTS: &[EndpointInfo] = &[
+    endpoint("daily_activity", EndpointKind::Collection),
+    endpoint("daily_cardiovascular_age", EndpointKind::Collection),
+    endpoint("daily_readiness", EndpointKind::Collection),
+    endpoint("daily_resilience", EndpointKind::Collection),
+    endpoint("daily_sleep", EndpointKind::Collection),
+    endpoint("daily_spo2", EndpointKind::Collection),
+    endpoint("daily_stress", EndpointKind::Collection),
+    endpoint("enhanced_tag", EndpointKind::Collection),
+    endpoint("heartrate", EndpointKind::Series),
+    endpoint("personal_info", EndpointKind::Single),
+    endpoint("rest_mode_period", EndpointKind::Collection),
+    endpoint("ring_battery_level", EndpointKind::Series),
+    endpoint("ring_configuration", EndpointKind::Listing),
+    endpoint("session", EndpointKind::Collection),
+    endpoint("sleep", EndpointKind::Collection),
+    endpoint("sleep_time", EndpointKind::Collection),
+    endpoint("tag", EndpointKind::Collection),
+    endpoint("vO2_max", EndpointKind::Collection),
+    endpoint("workout", EndpointKind::Collection),
+];
+
 /// A date collection such as daily sleep. Get one from a [`Client`] method
 /// such as [`Client::daily_sleep`].
 pub struct Collection<T> {
@@ -63,10 +127,50 @@ impl<T: Document> Collection<T> {
     /// `id` contains characters other than ASCII letters, digits, `-`, `_`,
     /// `.` and `~`.
     pub async fn get(&self, id: &str) -> Result<T> {
-        validate_document_id(id)?;
-        let path = format!("{}/{}", self.client.typed_path(T::PATH), id);
-        self.client.get_json(&path, &[]).await
+        get_by_id(&self.client, T::PATH, id).await
     }
+}
+
+/// A collection listed without a range, such as ring configuration. Get one
+/// from a [`Client`] method such as [`Client::ring_configuration`].
+pub struct Listing<T> {
+    client: Client,
+    _model: PhantomData<fn() -> T>,
+}
+
+impl<T> Listing<T> {
+    pub(crate) fn new(client: Client) -> Self {
+        Self {
+            client,
+            _model: PhantomData,
+        }
+    }
+}
+
+impl<T: Record> Listing<T> {
+    /// Lists every document, following `next_token`.
+    pub fn list(&self) -> Pages<T> {
+        Pages::new(
+            self.client.clone(),
+            self.client.typed_path(T::PATH),
+            vec![Vec::new()],
+        )
+    }
+
+    /// Fetches one document by its ID.
+    ///
+    /// Fails with [`Error::InvalidArgument`] without sending a request if
+    /// `id` contains characters other than ASCII letters, digits, `-`, `_`,
+    /// `.` and `~`.
+    pub async fn get(&self, id: &str) -> Result<T> {
+        get_by_id(&self.client, T::PATH, id).await
+    }
+}
+
+async fn get_by_id<T: DeserializeOwned>(client: &Client, collection: &str, id: &str) -> Result<T> {
+    validate_document_id(id)?;
+    let path = format!("{}/{}", client.typed_path(collection), id);
+    client.get_json(&path, &[]).await
 }
 
 /// A datetime series such as heart rate. Get one from a [`Client`] method
@@ -213,6 +317,20 @@ impl<T> Clone for Collection<T> {
 impl<T> Clone for Series<T> {
     fn clone(&self) -> Self {
         Self::new(self.client.clone())
+    }
+}
+
+impl<T> Clone for Listing<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.client.clone())
+    }
+}
+
+impl<T> fmt::Debug for Listing<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listing")
+            .field("model", &std::any::type_name::<T>())
+            .finish_non_exhaustive()
     }
 }
 

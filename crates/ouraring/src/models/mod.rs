@@ -127,11 +127,57 @@ macro_rules! sample {
     };
 }
 
-mod daily_sleep;
-mod heart_rate;
+/// Implements [`Record`](crate::Record) for a model.
+macro_rules! record {
+    ($name:ident, $path:literal) => {
+        impl crate::endpoint::sealed::Sealed for $name {}
+        impl crate::Record for $name {
+            const PATH: &'static str = $path;
+        }
+    };
+}
 
+mod daily_activity;
+mod daily_cardiovascular_age;
+mod daily_readiness;
+mod daily_resilience;
+mod daily_sleep;
+mod daily_spo2;
+mod daily_stress;
+mod enhanced_tag;
+mod heart_rate;
+mod personal_info;
+mod rest_mode_period;
+mod ring_battery_level;
+mod ring_configuration;
+mod session;
+mod sleep;
+mod sleep_time;
+mod tag;
+mod time_series;
+mod vo2_max;
+mod workout;
+
+pub use daily_activity::{ActivityContributors, DailyActivity};
+pub use daily_cardiovascular_age::DailyCardiovascularAge;
+pub use daily_readiness::{DailyReadiness, ReadinessContributors};
+pub use daily_resilience::{DailyResilience, ResilienceContributors, ResilienceLevel};
 pub use daily_sleep::{DailySleep, SleepContributors};
+pub use daily_spo2::{DailySpo2, Spo2AggregatedValues};
+pub use daily_stress::{DailyStress, DailyStressSummary};
+pub use enhanced_tag::EnhancedTag;
 pub use heart_rate::{HeartRate, HeartRateSource};
+pub use personal_info::PersonalInfo;
+pub use rest_mode_period::{RestModeEpisode, RestModePeriod};
+pub use ring_battery_level::RingBatteryLevel;
+pub use ring_configuration::{RingColor, RingConfiguration, RingDesign, RingHardwareType};
+pub use session::{Session, SessionMood, SessionType};
+pub use sleep::{Sleep, SleepAlgorithmVersion, SleepAnalysisReason, SleepReadiness, SleepType};
+pub use sleep_time::{SleepTime, SleepTimeRecommendation, SleepTimeStatus, SleepTimeWindow};
+pub use tag::Tag;
+pub use time_series::TimeSeries;
+pub use vo2_max::Vo2Max;
+pub use workout::{Workout, WorkoutIntensity, WorkoutSource};
 
 #[cfg(test)]
 mod tests {

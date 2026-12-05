@@ -24,6 +24,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The first endpoints: `daily_sleep` (`DailySleep`, `SleepContributors`) and
     `heartrate` (`HeartRate`, `HeartRateSource`). Models keep unknown fields and
     enum values.
+- `ouraring`: every `/v2/usercollection` endpoint of spec 1.43.
+  - Date collections: `daily_activity`, `daily_cardiovascular_age`,
+    `daily_readiness`, `daily_resilience`, `daily_spo2`, `daily_stress`,
+    `enhanced_tag`, `rest_mode_period`, `session`, `sleep`, `sleep_time`, `tag`,
+    `vo2_max` (path `vO2_max`) and `workout`; datetime series:
+    `ring_battery_level`.
+  - `Listing` and the `Record` trait for `ring_configuration`, which is listed
+    without a range.
+  - `Client::personal_info`, refused with `Error::InvalidArgument` in sandbox
+    mode (the sandbox has no such endpoint). `PersonalInfo`'s `Debug` prints no
+    personal data.
+  - `ENDPOINTS`, `EndpointInfo` and `EndpointKind`: the endpoints by name, for tools.
+  - Their models, with `TimeSeries` for Oura's sampled values (`PublicSample`).
+    `RingBatteryLevel::timestamp_unix` is optional because the sandbox omits it.
+  - A test that checks every model and the endpoint table against the OpenAPI spec.
 - `ouraring::oauth`: OAuth2 login and token management.
   - `App` for a registered application: `authorize` (random `state`, PKCE
     `S256`), `exchange_code`, `refresh`, `revoke`; `parse_redirect` checks the

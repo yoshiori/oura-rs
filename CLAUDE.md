@@ -44,8 +44,8 @@ One small module per concern:
   `next_page` returns items buffered by `next` before requesting more; a
   response that repeats the token just sent ends paging with `Error::InvalidResponse`.
   Paging tests wrap calls in `within_test_timeout` so a looping pager fails instead of hanging
-- `endpoint.rs`: `Document` / `Sample` (sealed), `Collection<T>`, `Series<T>`, `Raw`,
-  and the allow-lists for document IDs and raw paths
+- `endpoint.rs`: `Document` / `Sample` / `Record` (sealed), `Collection<T>`, `Series<T>`,
+  `Listing<T>`, `Raw`, the `ENDPOINTS` table, and the allow-lists for document IDs and raw paths
 - `range.rs`: `DateRange`, `DateTimeRange`, and the 30-day window split
 - `offset_datetime.rs`: `OffsetDateTime` (instant + UTC offset; jiff's
   `ZonedDateTime` cannot parse offset-only strings)
@@ -107,22 +107,53 @@ is deduplicated until real data shows whether Oura's end bound is inclusive.
 
 ### Adding an endpoint and its model
 
+Every `/v2/usercollection/*` endpoint of spec 1.43 is implemented. For a new one:
+
 1. Read the schema in `spec/openapi-<version>.json` (use `node -e`; there is no python).
 2. Add `models/<name>.rs` and re-export the types from `models/mod.rs`.
-3. Implement `Document` (date collection) or `Sample` (datetime series) with
-   `document!(Type, "path")` / `sample!(Type, "path")`.
-4. Add the `Client` method returning `Collection<T>` or `Series<T>`.
-5. Record a sandbox fixture (see below) and add a parse test in `tests/fixtures.rs`.
+3. Implement `Document` (date collection), `Sample` (datetime series) or `Record`
+   (listed without a range) with `document!` / `sample!` / `record!(Type, "path")`.
+4. Add the `Client` method returning `Collection<T>`, `Series<T>` or `Listing<T>`,
+   and its row in `ENDPOINTS` (`endpoint.rs`) and in the crate docs' endpoint table.
+5. Map each new schema in `tests/spec_conformance.rs` (`models()`) and add its
+   `Model` impl in `tests/model_walk/mod.rs`, listing the fields that hold structs or enums.
+6. Add the method to `tests/typed_calls/mod.rs`.
+7. Record a sandbox fixture (see below), parse it in `tests/fixtures.rs` and add a
+   row to `tests/fixtures/README.md`.
+
+### Spec conformance test (`tests/spec_conformance.rs`)
+
+It reads the single `spec/openapi-*.json`, synthesizes JSON from each component
+schema ("full": every property, non-null, one instance per enum value; "minimal":
+required properties only, nullable ones `null`) and checks the mapped Rust type:
+it deserializes, nothing lands in `extra()` or `Unknown`, it re-serializes to the
+spec's keys and round-trips. A required non-null property must not be an `Option`
+unless it is in `LOOSER_THAN_SPEC` with the evidence. Every schema must be in
+`models()` or in `IGNORED` with a reason; stale entries fail too. It also checks
+that `ENDPOINTS` equals the spec's `/v2/usercollection/*` list paths and kinds.
+Failure messages name the schema and the field path.
+
+### Bumping the spec
+
+1. Replace `spec/openapi-<old>.json` with the new file (only one may exist).
+2. `cargo test -p ouraring --test spec_conformance` and fix each message: add
+   fields, variants and models, or ignore new schemas with a reason.
+3. Re-record the sandbox fixtures and run `cargo test -p ouraring -- --ignored`.
+4. Update the version in the model docs that mention it ("spec 1.43") and the CHANGELOG.
 
 ### Model rules
 
 - Name: the schema name without `Public` / `Model` (`PublicDailySleep` -> `DailySleep`).
 - Fields follow the spec exactly: required and non-null -> plain type;
   `anyOf [T, null]` or not required -> `Option<T>`; `integer` -> `i64`, `number` -> `f64`.
-  Deviations need evidence from real responses and a doc comment saying so
-  (`HeartRate::timestamp_unix` is the only one so far).
-- Types: `ISODate` -> `jiff::civil::Date`, `UtcDateTime` -> `jiff::Timestamp`,
-  `LocalizedDateTime` / `LocalDateTime` -> `OffsetDateTime`.
+  Deviations need evidence from real responses, a doc comment saying so, and an
+  entry in the conformance test's `LOOSER_THAN_SPEC` (so far `HeartRate::timestamp_unix`
+  and `RingBatteryLevel::timestamp_unix`, both from the sandbox).
+- Field names are the JSON keys verbatim, so the spec's `type` is `r#type`.
+- Types: `ISODate` / `format: date` -> `jiff::civil::Date`, `UtcDateTime` /
+  `format: date-time` -> `jiff::Timestamp`, `LocalizedDateTime` / `LocalDateTime`
+  -> `OffsetDateTime`, `PublicSample` -> `TimeSeries` (not `Sample`, the trait).
+- `PersonalInfo` implements `Debug` by hand so personal data never reaches logs.
 - Structs: `#[non_exhaustive]`, `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]`,
   public fields documented with the spec's `description`, plus a private
   `#[serde(flatten)] extra: serde_json::Map<String, Value>` exposed through
