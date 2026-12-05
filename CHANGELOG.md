@@ -80,3 +80,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Error::Unauthorized` and `Error::Forbidden` messages also name the webhook
   causes (wrong client credentials; unknown subscription ID, which Oura answers with 403).
+- Both crates are version 0.2.0: `DateTimeRange::windows` is not in `ouraring`
+  0.1.0, and `ouraring-cli` depends on `ouraring` 0.2.0.
