@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `CreateSubscription` / `UpdateSubscription` (verification token redacted in `Debug`).
   - `challenge_response` for the callback URL's verification request.
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
+- `ouraring`: `DateTimeRange::windows`, the 30-day windows `Series::list`
+  requests, so that a series can be listed through `Raw::list` as well.
 
 ### Changed
 
