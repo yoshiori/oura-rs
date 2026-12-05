@@ -260,6 +260,15 @@ mod tests {
     }
 
     #[test]
+    fn secret_header_is_marked_sensitive() {
+        // Sensitive values are hidden from hyper's `Debug` and never indexed
+        // by HTTP/2 header compression.
+        let (_, client_id, client_secret) = Admin::new("id", "secret").prepare().unwrap();
+        assert!(client_secret.is_sensitive());
+        assert!(!client_id.is_sensitive());
+    }
+
+    #[test]
     fn base_url_is_validated_and_normalized() {
         let admin = Admin::new("id", "secret").with_base_url("http://127.0.0.1:8080/proxy/");
         assert_eq!(admin.base_url, "http://127.0.0.1:8080/proxy");
