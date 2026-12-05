@@ -78,6 +78,10 @@ until its first release.
   `Arc<S: TokenStore>`, forwarding every method (`renew` and `lock`
   included). Both traits document an implementor example and that they are
   not dyn-compatible (wrap the alternatives in an enum instead).
+- `ouraring`: documented guarantees: models serialize every declared field,
+  absent ones as `null`, and 1.x will keep doing so; `Scope::ALL` grows when
+  Oura adds scopes (so a login asking for `ALL` changes its consent screen);
+  `TokenSet`'s `expires_at` keeps fractional seconds (pinned by a golden test).
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

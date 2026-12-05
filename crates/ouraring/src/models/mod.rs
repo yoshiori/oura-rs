@@ -10,6 +10,14 @@
 //! an absent optional field is written back as `null`, and date-time strings
 //! are written in a normalized but equivalent form (for example
 //! `2026-11-01T00:00:00.000Z` becomes `2026-11-01T00:00:00Z`).
+//!
+//! # Serialized form
+//!
+//! `Serialize` writes every field the struct declares, a `None` as `null`
+//! (fields are never skipped), followed by the unknown fields kept in
+//! `extra`. This is frozen: a 1.x release will not start omitting `null`
+//! fields, so consumers of the serialized JSON can rely on every declared
+//! key being present.
 
 /// Generates a string enum: the listed variants, an `Unknown(UnknownValue)`
 /// variant for values this crate does not know, `as_str`, `Display`,
@@ -282,6 +290,24 @@ mod tests {
         assert_known_values_never_unknown::<Operation>(Operation::KNOWN);
         assert_known_values_never_unknown::<DataType>(DataType::KNOWN);
         assert_known_values_never_unknown::<crate::OAuthErrorCode>(crate::OAuthErrorCode::KNOWN);
+    }
+
+    #[test]
+    fn absent_optional_fields_serialize_as_null_before_extra_fields() {
+        let parsed: DailySleep = serde_json::from_str(
+            r#"{"id":"s1","contributors":{"timing":90},"day":"2026-11-01",
+                "timestamp":"2026-11-01T00:00:00+09:00","new_field":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap(),
+            concat!(
+                r#"{"id":"s1","contributors":{"deep_sleep":null,"efficiency":null,"#,
+                r#""latency":null,"rem_sleep":null,"restfulness":null,"timing":90,"#,
+                r#""total_sleep":null},"day":"2026-11-01","score":null,"#,
+                r#""timestamp":"2026-11-01T00:00:00+09:00","new_field":1}"#
+            )
+        );
     }
 
     #[test]

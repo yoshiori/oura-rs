@@ -26,6 +26,11 @@ macro_rules! scopes {
 
         impl Scope {
             /// Every scope this crate knows, in the order Oura documents them.
+            ///
+            /// It grows when a release adds a scope Oura introduced, which is
+            /// not a breaking change. A login that asks for `ALL` then asks
+            /// for more, so the user sees a different consent screen; pass an
+            /// explicit list if what users consent to must stay fixed.
             pub const ALL: &'static [Scope] = &[$(Scope::$variant),+];
 
             /// The scope as Oura spells it, such as `heartrate`.
