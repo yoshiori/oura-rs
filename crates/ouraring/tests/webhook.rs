@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use ouraring::Error;
 use ouraring::webhook::{
     Admin, CreateSubscription, DataType, Operation, Subscription, UpdateSubscription,
 };
+use ouraring::{ClientSecret, CredentialKind, Error};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -18,10 +18,11 @@ const USER_AGENT: &str = "webhook-test/1.0";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn admin(server: &MockServer) -> Admin {
-    Admin::new(CLIENT_ID, CLIENT_SECRET)
+    Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET))
         .with_user_agent(USER_AGENT)
         .with_timeout(TEST_TIMEOUT)
         .with_base_url(&server.uri())
+        .expect("the mock server's URI is valid")
 }
 
 fn subscription_json() -> Value {
@@ -271,9 +272,10 @@ async fn unknown_fields_and_values_do_not_break_parsing() {
 
     let subscription = admin(&server).get(ID).await.unwrap();
 
-    assert_eq!(
-        subscription.data_type,
-        DataType::Unknown("heartrate".into())
+    assert!(
+        matches!(&subscription.data_type, DataType::Unknown(v) if v.as_str() == "heartrate"),
+        "{:?}",
+        subscription.data_type
     );
     assert_eq!(subscription.extra()["status"], "active");
 }
@@ -291,7 +293,7 @@ async fn error_statuses_map_to_errors() {
                 json!({"detail": "Missing x-client-id or x-client-secret headers."}),
             ),
             |e| {
-                matches!(e, Error::Unauthorized { detail, .. }
+                matches!(e, Error::Unauthorized { detail, credentials: CredentialKind::ClientCredentials, .. }
                     if detail == "Missing x-client-id or x-client-secret headers.")
             },
         ),
@@ -300,7 +302,7 @@ async fn error_statuses_map_to_errors() {
                 r#"{"detail":"Webhook with specified id does not exist."}"#,
                 "application/json",
             ),
-            |e| matches!(e, Error::Forbidden { detail, .. } if detail.contains("does not exist")),
+            |e| matches!(e, Error::Forbidden { detail, credentials: CredentialKind::ClientCredentials, .. } if detail.contains("does not exist")),
         ),
         (
             ResponseTemplate::new(404).set_body_json(json!({"detail": "Not Found"})),
@@ -364,18 +366,15 @@ async fn invalid_ids_send_no_request() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn invalid_base_url_is_a_config_error_without_a_request() {
-    let server = MockServer::start().await;
-    let admin = Admin::new(CLIENT_ID, CLIENT_SECRET)
-        .with_timeout(TEST_TIMEOUT)
-        .with_base_url(&format!("{}?x=1", server.uri()));
-
-    let err = admin.list().await.unwrap_err();
+#[test]
+fn invalid_base_url_is_rejected_when_set() {
+    let err = Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET))
+        .with_base_url("http://127.0.0.1:1/?x=1")
+        .unwrap_err();
 
     assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
+    assert!(err.to_string().contains("base URL"), "{err}");
     assert!(!err.to_string().contains(CLIENT_SECRET), "{err}");
-    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -388,14 +387,16 @@ async fn base_url_path_prefix_is_kept() {
         ResponseTemplate::new(200).set_body_json(json!([])),
     )
     .await;
-    let admin = admin(&server).with_base_url(&format!("{}/proxy/", server.uri()));
+    let admin = admin(&server)
+        .with_base_url(&format!("{}/proxy/", server.uri()))
+        .unwrap();
 
     assert!(admin.list().await.unwrap().is_empty());
 }
 
 #[test]
 fn debug_shows_no_secret() {
-    let admin = Admin::new(CLIENT_ID, CLIENT_SECRET);
+    let admin = Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET));
     let create = CreateSubscription::new(
         "https://example.com/hook",
         "very-secret-verification",

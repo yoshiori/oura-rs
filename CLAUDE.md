@@ -13,6 +13,8 @@ cargo test --workspace --all-features
 cargo test -p ouraring <test_name>            # a single test (substring match)
 cargo test --workspace -- --ignored           # live tests against the Oura sandbox (network)
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy -p ouraring --no-default-features --all-targets -- -D warnings  # no TLS backend
+cargo test -p ouraring --no-default-features   # includes tests/no_tls.rs
 cargo fmt --all --check
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo package --list -p ouraring --allow-dirty  # check what ships to crates.io
@@ -39,8 +41,9 @@ One small module per concern:
 - `client.rs`: `Client` (an `Arc<Inner>`, cheap to clone) and `ClientBuilder`
 - `http.rs`: the request pipeline, `Client::get_json`, used by every endpoint, and
   the status-to-`Error` mapping and decoding shared with `webhook::Admin`
-- `auth.rs`: `AccessToken`, `TokenSource`, `StaticToken`, and the private
-  `DynTokenSource` that type-erases a source (boxed futures) so `Client` is not generic
+- `auth.rs`: `AccessToken`, `TokenSource` (also for `Arc<T>`, forwarding both
+  methods), `StaticToken`, and the private `DynTokenSource` that type-erases a
+  source (boxed futures) so `Client` is not generic
 - `retry.rs`: `RetryPolicy` (HTTP 429 handling)
 - `error.rs`: `Error`, `ValidationIssue`, `Result`
 - `pages.rs`: `Pages<T>` / `Page<T>`, the lazy pager that follows `next_token`.
@@ -68,10 +71,11 @@ One small module per concern:
 - `token_set.rs`: `TokenSet` and its stored JSON shape (flat; only ever add
   optional fields, pinned by a golden test).
 - `store.rs`: `TokenStore` (`load`, `save`, `lock` returning a `StoreLock`
-  guard; default no-op), `MemoryTokenStore`. `file_store.rs`: `FileTokenStore`
+  guard; default no-op; also for `Arc<S>`, forwarding `lock` too), `MemoryTokenStore`. `file_store.rs`: `FileTokenStore`
   (temp file + fsync + rename, 0600 / 0700, `File::lock` on `<path>.lock` in
   `spawn_blocking`).
-- `refreshing.rs`: `RefreshingTokenSource`. Its tests (fake clock via the
+- `refreshing.rs`: `RefreshingTokenSource`; clones share the `Arc`ed state
+  mutex, so they act as one source. Its tests (fake clock via the
   `#[cfg(test)]` `with_clock`) live in `refreshing/tests.rs`.
 
 The refresh ordering is the invariant everything else serves. Oura's refresh
@@ -92,10 +96,13 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 ### Webhooks (`webhook/`)
 
 - `admin.rs`: `Admin`, a second self-contained HTTP user like `oauth::App`
-  (own lazily built `reqwest::Client`, deferred config errors). It sends
+  (own lazily built `reqwest::Client`). Configuration errors surface where
+  they are made: `App::with_endpoints` / `Admin::with_base_url` return
+  `Result`; `new` stays infallible, so empty credentials and a bad user agent
+  fail at call time (like `ClientBuilder::build`). It sends
   `x-client-id` / `x-client-secret` (the secret header marked sensitive),
   never `Authorization`. IDs go through `validate_document_id`. Errors use
-  the shared `http::error_from_response` and bodies `http::decode_response`;
+  the shared `http::error_from_response` (with `CredentialKind::ClientCredentials`, so 401/403 messages give webhook advice) and bodies `http::decode_response`;
   429 is not retried. Oura answers 403 (not 404) for an unknown subscription ID.
 - `model.rs`: `Subscription` (response rules), `Operation`, `DataType`
   (`string_enum!`, reached through `crate::models::{string_enum, impl_extra}`),
@@ -118,8 +125,17 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
    all five rate-limit headers.
 5. Other non-2xx: 400/403/404 (`{"detail": "..."}`), 422 (detail array) and
    anything else (`Error::Api`, body truncated to 1 KiB).
-6. Decode with `serde_path_to_error`. `Error::Decode` carries the JSON path,
-   never the body (it is health data).
+6. Decode with `serde_path_to_error`. `Error::Decode` carries the JSON path
+   (plus the field name for a missing field) and a `DecodeReason`, never the
+   body or serde's message: serde quotes the failing value, which is health
+   data. `decode_reason.rs` reads the message's fixed words (`invalid type: `,
+   the `Unexpected` word, the `, expected ` tail, `missing field \``) into
+   closed enums and drops it; unrecognised custom errors (jiff,
+   `OffsetDateTime`) become `Unparseable`. The canary test in
+   `tests/client.rs` (`decode_errors_never_show_the_value_that_failed`) checks
+   `Display`, `Debug` and the `source()` chain. The CLI's `verify/decode.rs`
+   keeps its own richer classification (it has the raw node); the two are
+   deliberately not shared.
 
 Typed endpoints build their path as `<prefix>/<T::PATH>`, where the prefix is
 `/v2/usercollection` or, in sandbox mode, `/v2/sandbox/usercollection`.
@@ -180,10 +196,13 @@ Failure messages name the schema and the field path.
 - Structs: `#[non_exhaustive]`, `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]`,
   public fields documented with the spec's `description`, plus a private
   `#[serde(flatten)] extra: serde_json::Map<String, Value>` exposed through
-  `impl_extra!`. No `skip_serializing_if`. No `Eq`/`Hash` on anything with `f64`,
+  `impl_extra!`. No `skip_serializing_if`: absent fields serialize as `null`,
+  a documented 1.x promise pinned by a golden test in `models/mod.rs`. No `Eq`/`Hash` on anything with `f64`,
   no `Default` on response types.
-- String enums: the `string_enum!` macro only (adds `Unknown(String)`, `as_str`,
+- String enums: the `string_enum!` macro only (adds `Unknown(UnknownValue)`, `as_str`,
   `Display`, `FromStr`, `From<&str>`, serde through the string). No `#[serde(untagged)]`.
+  `UnknownValue` (`unknown.rs`) has a private field and no public constructor:
+  parsing is the only way to get one, and it never holds a known value.
 
 ### Fixtures
 
@@ -192,6 +211,38 @@ where each came from. Record sandbox responses with
 `curl -A "ouraring-dev/0.1" -H "Authorization: Bearer sandbox" "https://api.ouraring.com/v2/sandbox/usercollection/<path>"`.
 The sandbox needs any non-empty bearer token, never paginates, has no
 `personal_info`, and (as of 2026-12-05) answers 500 to every get-by-ID.
+
+### Errors (`error.rs`)
+
+- `Display` and `Error` are written by hand (no `thiserror`): `Transport`,
+  `TokenSource` and `TokenStore` name the wrapped error's message, and
+  `source()` returns *its* source, so a chain walk prints each message once;
+  `Decode` shows the path and its `DecodeReason` and has no source (nothing
+  value-bearing is stored, so `Debug` is safe too).
+- No user data reaches an error: `Api { body }` keeps at most 1 KiB of a
+  *non-2xx* body (error pages), `BadRequest` / `NotFound` keep Oura's
+  `detail` message.
+- `Display` texts are not stable API. Anything a caller may branch on gets a
+  field: `ReauthReason`, `OAuthErrorCode`, `CredentialKind`.
+- All variants are `#[non_exhaustive]`. The only public constructors are
+  `token_source` / `token_store`, for trait implementors; none are added for
+  downstream tests.
+- Every fallible public function has `# Errors` (clippy `missing_errors_doc`);
+  link to `Error#errors-of-a-request` instead of repeating the list.
+
+### Design decisions kept for 1.0
+
+Settled; do not change without a new decision:
+
+- `Raw::get` / `Raw::list` take `query: &[(&str, &str)]`: simple and explicit,
+  and a generic parameter would break type inference for `&[]`.
+- `OffsetDateTime` keeps its name; its equality semantics are documented.
+- Model fields named `type` stay `r#type`, so Rust names equal JSON names.
+- `TokenSource` / `TokenStore` stay RPITIT traits open for implementation
+  (not dyn-compatible; an enum wrapper is the answer, as their docs show).
+- `Pages` has no `Stream` impl; a future `stream` feature will add
+  `into_stream()` instead of pulling in `futures-core` by default.
+- Document and subscription IDs stay `&str` (no newtype).
 
 ## CLI architecture (`crates/ouraring-cli/src/`)
 

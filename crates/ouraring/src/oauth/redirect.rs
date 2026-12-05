@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::pkce::constant_time_eq;
-use crate::{Error, Result};
+use crate::{Error, OAuthErrorCode, Result};
 
 /// Only parses the query of a bare `code=..&state=..` string.
 const PLACEHOLDER_BASE: &str = "http://localhost/";
@@ -9,7 +9,10 @@ const PLACEHOLDER_BASE: &str = "http://localhost/";
 /// Extracts the authorization `code` from the redirect that ends a login.
 ///
 /// `redirect` may be the full redirect URL, its query (`?code=..&state=..`)
-/// or the query without `?`. Values are percent-decoded.
+/// or the query without `?`. Values are percent-decoded. This function is
+/// pure: it sends nothing.
+///
+/// # Errors
 ///
 /// - An `error` parameter (for example `access_denied` when the user declined)
 ///   becomes [`Error::OAuth`] with the `error_description`, if any.
@@ -17,9 +20,7 @@ const PLACEHOLDER_BASE: &str = "http://localhost/";
 ///   or no `state` at all, is [`Error::StateMismatch`]: the redirect may be
 ///   forged, and its code must not be used.
 /// - A missing or empty `code`, a repeated parameter, or input that cannot be
-///   parsed is [`Error::InvalidArgument`].
-///
-/// This function is pure: it sends nothing.
+///   parsed, or an empty `expected_state`, is [`Error::InvalidArgument`].
 pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
     if expected_state.is_empty() {
         return Err(Error::invalid_argument(
@@ -29,7 +30,7 @@ pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
     let params = query_params(redirect.trim())?;
     if let Some(error) = params.get("error") {
         return Err(Error::OAuth {
-            error: error.clone(),
+            error: OAuthErrorCode::from(error.as_str()),
             description: params.get("error_description").cloned(),
         });
     }
@@ -134,13 +135,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::OAuth { error, description }
-                if error == "access_denied" && description.as_deref() == Some("User denied access")),
+            matches!(&err, Error::OAuth { error: OAuthErrorCode::AccessDenied, description }
+                if description.as_deref() == Some("User denied access")),
             "{err:?}"
         );
         let err = parse_redirect("error=server_error", STATE).unwrap_err();
         assert!(
-            matches!(&err, Error::OAuth { error, description: None } if error == "server_error"),
+            matches!(
+                &err,
+                Error::OAuth {
+                    error: OAuthErrorCode::ServerError,
+                    description: None
+                }
+            ),
             "{err:?}"
         );
     }

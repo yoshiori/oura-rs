@@ -85,6 +85,7 @@ impl_extra!(Subscription);
 /// (`CreateWebhookSubscriptionRequest`). Every field is required.
 ///
 /// `Debug` redacts the verification token.
+#[must_use = "a request does nothing until it is passed to Admin::create"]
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct CreateSubscription {
     callback_url: String,
@@ -131,6 +132,7 @@ impl fmt::Debug for CreateSubscription {
 ///
 /// Unset fields are left out of the JSON body. `Debug` redacts the
 /// verification token.
+#[must_use = "a request does nothing until it is passed to Admin::update"]
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateSubscription {
     verification_token: String,

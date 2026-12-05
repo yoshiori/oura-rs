@@ -10,7 +10,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 `ouraring-cli` is not published on crates.io yet; its entries collect here
 until its first release.
 
+### Changed (breaking since 0.1.0)
+
+- `ouraring`: the `Unknown` variant of every string enum (the models'
+  enums, `webhook::Operation` / `DataType`, `oauth::Scope`) holds an opaque
+  `UnknownValue` instead of a `String`, so it can only come from parsing and
+  never equals a named variant in disguise. Migration: read the value with
+  `value.as_str()`; build enums with `X::from("...")` instead of
+  `X::Unknown("...".into())`; compare `x.as_str() == "new_value"` instead of
+  matching `Unknown(s) if s == "new_value"`.
+- `ouraring`: `oauth::App::new` and `webhook::Admin::new` take the client
+  secret as a `ClientSecret` instead of `impl Into<String>`, so swapping it with
+  the client ID (which puts the secret into the browser's authorization URL)
+  no longer compiles. Migration: wrap it, `App::new(id,
+  ClientSecret::new(secret), redirect_uri)`; `ClientSecret` is now also
+  exported from the crate root.
+- `ouraring`: `oauth::App::with_endpoints` and `webhook::Admin::with_base_url`
+  return `Result<Self>` and reject an invalid URL right away with
+  `Error::InvalidConfig`, instead of storing the error for the first request.
+  Migration: add `?` (or handle the error) after the call.
+- `ouraring`: TLS is behind the new default feature `rustls`. Builds with
+  `default-features = false` now have no TLS backend: plain-http URLs work,
+  https requests fail with `Error::Transport`. Migration: with
+  `default-features = false`, add `features = ["rustls"]`.
+- `ouraring`: `Error::ReauthRequired` carries `reason: ReauthReason`
+  (`NoTokensStored`, `NoRefreshToken`, `RefreshTokenRejected`) and the
+  human-readable text moved to `message`; `Error::OAuth::error` is an
+  `OAuthErrorCode` instead of a `String`. Migration: match
+  `ReauthRequired { reason: ReauthReason::NoTokensStored, .. }` or read
+  `message` where you read `reason`; match
+  `OAuth { error: OAuthErrorCode::InvalidGrant, .. }` instead of comparing
+  strings, or use `error.as_str()` for the raw code.
+- `ouraring`: `Error::Unauthorized` and `Error::Forbidden` carry
+  `credentials: CredentialKind` (`AccessToken` from a `Client`,
+  `ClientCredentials` from `webhook::Admin`), and their messages give only the
+  advice for that kind instead of both. Migration: code that builds these
+  variants or matches them exhaustively adds the field or `..`; code that
+  matched the old combined message text should match `credentials` instead.
+- `ouraring`: no error message appears twice when the chain is printed (as
+  `anyhow`'s `{:#}` does). `Transport`, `TokenSource` and `TokenStore` name the
+  wrapped error's message in `Display`, and `source()` now continues with that
+  error's own source instead of returning it. `Display` texts are documented
+  as not part of the stable API. Migration: to inspect the wrapped error
+  itself, match the variant's `source` field instead of calling `source()`.
+- `ouraring`: `Error::Decode` no longer stores serde's error, whose message
+  quotes the response value that failed (health data, or a token in an OAuth
+  response) and so reached `Debug`, the `source()` chain and the public
+  `source` field. The field is replaced by `reason: DecodeReason`, a closed
+  description (`MissingField`, `InvalidType { expected, found }` with
+  `JsonKind`s, `InvalidValue`, `Unparseable`, `Syntax { line, column }`,
+  `Truncated`, `Other`); `source()` returns `None`; a missing field's name
+  ends the `path`; `Display` reads, for example, "…at `data[3].score`:
+  expected an integer, found a string". Migration: match
+  `Decode { path, reason, .. }` instead of using `source`.
+
 ### Added
+
+- `ouraring`: `UnknownValue` (`as_str`, `Display`, `AsRef<str>`).
+- `ouraring`: `ReauthReason` and `OAuthErrorCode` (the RFC 6749 / 6750 / 7009
+  codes, with `Unknown` for others), so callers can branch on errors without
+  comparing strings; `CredentialKind`; `DecodeReason` and `JsonKind`.
+- `ouraring`: `#[must_use]` on `ClientBuilder`, the endpoint handles
+  (`Collection`, `Series`, `Listing`, `Raw`), `Pages`, `AuthorizationRequest`,
+  the webhook request types and the `with_*` methods of `App`, `Admin` and
+  `RefreshingTokenSource`, so discarding one by mistake warns.
+- `ouraring`: `# Errors` sections on every fallible public function and trait
+  method (enforced with clippy's `missing_errors_doc` / `missing_panics_doc`),
+  the errors every request can return listed once on `Error`, and the
+  cancellation safety of `Pages::next_page` / `next` (safe) and `all` (not)
+  documented and tested.
+- `ouraring`: `RefreshingTokenSource` is `Clone`; clones share the cached tokens
+  and refresh once between them, even with a store that cannot lock.
+  `TokenSource` is implemented for `Arc<T: TokenSource>` and `TokenStore` for
+  `Arc<S: TokenStore>`, forwarding every method (`renew` and `lock`
+  included). Both traits document an implementor example and that they are
+  not dyn-compatible (wrap the alternatives in an enum instead).
+- `ouraring`: documented guarantees: models serialize every declared field,
+  absent ones as `null`, and 1.x will keep doing so; `Scope::ALL` grows when
+  Oura adds scopes (so a login asking for `ALL` changes its consent screen);
+  `TokenSet`'s `expires_at` keeps fractional seconds (pinned by a golden test).
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

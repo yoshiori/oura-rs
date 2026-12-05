@@ -24,7 +24,9 @@ pub struct PkceVerifier(String);
 impl PkceVerifier {
     /// Wraps a verifier that was persisted between the two login steps.
     ///
-    /// Fails with [`Error::InvalidArgument`] unless it has 43 to 128
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] unless it has 43 to 128
     /// characters from `A-Z a-z 0-9 - . _ ~` (RFC 7636, section 4.1).
     pub fn new(verifier: impl Into<String>) -> Result<Self> {
         let verifier = verifier.into();
@@ -92,6 +94,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// [`parse_redirect`](super::parse_redirect) and
 /// [`App::exchange_code`](super::App::exchange_code). `Debug` redacts the
 /// verifier.
+#[must_use = "send the user to url() and keep the request until the redirect arrives"]
 #[derive(Clone)]
 pub struct AuthorizationRequest {
     pub(crate) url: String,

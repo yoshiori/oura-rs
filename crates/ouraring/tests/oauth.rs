@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use ouraring::oauth::{App, FileTokenStore, PkceVerifier, RefreshToken, TokenSet, TokenStore};
-use ouraring::{AccessToken, Error};
+use ouraring::{AccessToken, ClientSecret, Error, OAuthErrorCode};
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -16,13 +16,18 @@ const REDIRECT_URI: &str = "http://localhost:8080/callback";
 
 fn app(server: &MockServer) -> App {
     let uri = server.uri();
-    App::new("client-id", "client-secret", REDIRECT_URI)
-        .with_user_agent("oauth-test/1.0")
-        .with_endpoints(
-            &format!("{uri}/oauth/authorize"),
-            &format!("{uri}{TOKEN_PATH}"),
-            &format!("{uri}{REVOKE_PATH}"),
-        )
+    App::new(
+        "client-id",
+        ClientSecret::new("client-secret"),
+        REDIRECT_URI,
+    )
+    .with_user_agent("oauth-test/1.0")
+    .with_endpoints(
+        &format!("{uri}/oauth/authorize"),
+        &format!("{uri}{TOKEN_PATH}"),
+        &format!("{uri}{REVOKE_PATH}"),
+    )
+    .expect("valid test endpoints")
 }
 
 fn token_response() -> ResponseTemplate {
@@ -152,8 +157,9 @@ async fn default_user_agent_is_sent() {
         .mount(&server)
         .await;
     let uri = server.uri();
-    App::new("id", "secret", REDIRECT_URI)
+    App::new("id", ClientSecret::new("secret"), REDIRECT_URI)
         .with_endpoints(&uri, &format!("{uri}{TOKEN_PATH}"), &uri)
+        .unwrap()
         .refresh(&RefreshToken::new("r"))
         .await
         .unwrap();
@@ -182,8 +188,8 @@ async fn oauth_error_bodies_become_oauth_errors() {
         .unwrap_err();
 
     assert!(
-        matches!(&err, Error::OAuth { error, description, .. }
-            if error == "invalid_client" && description.as_deref() == Some("Invalid client_id.")),
+        matches!(&err, Error::OAuth { error: OAuthErrorCode::InvalidClient, description, .. }
+            if description.as_deref() == Some("Invalid client_id.")),
         "{err:?}"
     );
     for rendered in [err.to_string(), format!("{err:?}")] {
@@ -269,21 +275,32 @@ async fn revoke_reports_a_rejected_token() {
         .unwrap_err();
 
     assert!(
-        matches!(&err, Error::OAuth { error, .. } if error == "invalid_token"),
+        matches!(
+            &err,
+            Error::OAuth {
+                error: OAuthErrorCode::InvalidToken,
+                ..
+            }
+        ),
         "{err:?}"
     );
+    let Error::OAuth { error, .. } = &err else {
+        unreachable!()
+    };
+    assert_eq!(error.as_str(), "invalid_token");
     assert!(!format!("{err} {err:?}").contains("to-revoke"));
 }
 
 #[tokio::test]
 async fn transport_errors_do_not_leak_the_revoked_token() {
     // Nothing listens on port 9 (discard) of localhost in CI.
-    let app = App::new("id", "secret", REDIRECT_URI)
+    let app = App::new("id", ClientSecret::new("secret"), REDIRECT_URI)
         .with_endpoints(
             "http://127.0.0.1:9",
             "http://127.0.0.1:9",
             "http://127.0.0.1:9/r",
         )
+        .unwrap()
         .with_timeout(Duration::from_secs(5));
     let err = app
         .revoke(&AccessToken::new("to-revoke"))

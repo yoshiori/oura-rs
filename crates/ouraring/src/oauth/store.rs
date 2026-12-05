@@ -17,11 +17,59 @@ use crate::Result;
 /// [`lock`](Self::lock): the source holds the returned guard from reloading
 /// the tokens until the refreshed ones are saved, so that only one of them
 /// spends the refresh token.
+///
+/// ```
+/// use std::sync::Mutex;
+///
+/// use ouraring::oauth::{TokenSet, TokenStore};
+/// use ouraring::{Error, Result};
+///
+/// /// Keeps the tokens as JSON, as a database row would.
+/// #[derive(Default)]
+/// struct JsonCell(Mutex<Option<String>>);
+///
+/// impl TokenStore for JsonCell {
+///     async fn load(&self) -> Result<Option<TokenSet>> {
+///         let json = self.0.lock().unwrap().clone();
+///         json.map(|json| {
+///             serde_json::from_str(&json).map_err(|e| {
+///                 Error::token_store(format!("stored tokens are unreadable ({e}); log in again"))
+///             })
+///         })
+///         .transpose()
+///     }
+///
+///     async fn save(&self, tokens: &TokenSet) -> Result<()> {
+///         let json = serde_json::to_string(tokens).map_err(Error::token_store)?;
+///         *self.0.lock().unwrap() = Some(json);
+///         Ok(())
+///     }
+///     // `lock` keeps its default: a single source uses this store.
+/// }
+/// ```
+///
+/// `Arc<S>` is a `TokenStore` too, forwarding every method including
+/// `lock`. The methods return `impl Future`, so the trait is not
+/// dyn-compatible: to choose a store at run time, wrap the candidates in an
+/// enum that implements `TokenStore` by delegating to the variant.
 pub trait TokenStore: Send + Sync + 'static {
     /// Returns the stored tokens, or `None` if nothing is stored.
+    ///
+    /// # Errors
+    ///
+    /// If the storage cannot be read or holds something that is not a
+    /// [`TokenSet`], preferably as
+    /// [`Error::TokenStore`](crate::Error::TokenStore). Return `Ok(None)`,
+    /// not an error, when nothing is stored.
     fn load(&self) -> impl Future<Output = Result<Option<TokenSet>>> + Send;
 
     /// Stores `tokens`, replacing what was stored before.
+    ///
+    /// # Errors
+    ///
+    /// If `tokens` could not be made durable, preferably as
+    /// [`Error::TokenStore`](crate::Error::TokenStore). The source then does
+    /// not use the tokens.
     fn save(&self, tokens: &TokenSet) -> impl Future<Output = Result<()>> + Send;
 
     /// Enters an exclusive section shared by everyone using the same storage,
@@ -29,8 +77,29 @@ pub trait TokenStore: Send + Sync + 'static {
     ///
     /// The default does nothing ([`StoreLock::none`]), which is enough when a
     /// single `RefreshingTokenSource` uses the store.
+    ///
+    /// # Errors
+    ///
+    /// If the section cannot be entered, preferably as
+    /// [`Error::TokenStore`](crate::Error::TokenStore). The default never
+    /// fails.
     fn lock(&self) -> impl Future<Output = Result<StoreLock>> + Send {
         async { Ok(StoreLock::none()) }
+    }
+}
+
+/// Shares one store; every method, including `lock`, is forwarded.
+impl<S: TokenStore> TokenStore for Arc<S> {
+    fn load(&self) -> impl Future<Output = Result<Option<TokenSet>>> + Send {
+        S::load(self)
+    }
+
+    fn save(&self, tokens: &TokenSet) -> impl Future<Output = Result<()>> + Send {
+        S::save(self, tokens)
+    }
+
+    fn lock(&self) -> impl Future<Output = Result<StoreLock>> + Send {
+        S::lock(self)
     }
 }
 
@@ -122,5 +191,23 @@ impl fmt::Debug for MemoryTokenStore {
         f.debug_struct("MemoryTokenStore")
             .field("tokens", &self.get())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AccessToken;
+
+    #[tokio::test]
+    async fn arc_forwards_every_method_including_lock() {
+        let store = Arc::new(MemoryTokenStore::new());
+        let tokens = TokenSet::new(AccessToken::new("a"), None, None);
+        TokenStore::save(&store, &tokens).await.unwrap();
+        assert_eq!(TokenStore::load(&store).await.unwrap(), Some(tokens));
+        let guard = TokenStore::lock(&store).await.unwrap();
+        // The default lock holds nothing; MemoryTokenStore's holds its mutex.
+        assert!(format!("{guard:?}").contains("held: true"), "{guard:?}");
+        assert!(store.lock.try_lock().is_err(), "the inner lock is not held");
     }
 }

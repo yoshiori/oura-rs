@@ -15,12 +15,16 @@
 //!    [`Client`](crate::Client) and refreshes them when needed.
 //!
 //! ```no_run
-//! use ouraring::Client;
+//! use ouraring::{Client, ClientSecret};
 //! use ouraring::oauth::{App, FileTokenStore, RefreshingTokenSource, Scope, TokenStore, parse_redirect};
 //!
 //! # async fn run(read_redirect_from_user: impl Fn() -> String) -> ouraring::Result<()> {
-//! let app = App::new("my-client-id", "my-client-secret", "http://localhost:8080/callback")
-//!     .with_user_agent("my-app/1.0");
+//! let app = App::new(
+//!     "my-client-id",
+//!     ClientSecret::new("my-client-secret"),
+//!     "http://localhost:8080/callback",
+//! )
+//! .with_user_agent("my-app/1.0");
 //!
 //! // Once per user: log in.
 //! let login = app.authorize(&[Scope::Daily, Scope::Heartrate])?;
@@ -101,7 +105,7 @@ mod send_sync {
     #[test]
     fn request_futures_are_send() {
         // Only constructed, never polled.
-        let app = App::new("id", "secret", "http://localhost/cb");
+        let app = App::new("id", ClientSecret::new("secret"), "http://localhost/cb");
         let verifier = PkceVerifier::new("v".repeat(43)).unwrap();
         assert_send(&app.exchange_code("code", &verifier));
         assert_send(&app.refresh(&RefreshToken::new("r")));

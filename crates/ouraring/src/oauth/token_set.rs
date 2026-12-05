@@ -22,7 +22,8 @@ use crate::auth::RefreshToken;
 ///
 /// The JSON shape is stable: a flat object with `access_token` (string),
 /// `refresh_token` (string or `null`) and `expires_at` (RFC 3339 UTC
-/// timestamp or `null`). Missing optional fields read as `null`, and unknown
+/// timestamp ending in `Z`, with as many fractional-second digits as needed,
+/// up to nine and none for whole seconds; or `null`). Missing optional fields read as `null`, and unknown
 /// fields are ignored so that later versions can add fields.
 ///
 /// ```json
@@ -209,6 +210,33 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&minimal).unwrap(),
             r#"{"access_token":"a","refresh_token":null,"expires_at":null}"#
+        );
+    }
+
+    #[test]
+    fn fractional_expiry_is_stored_with_its_fraction() {
+        // `expires_at` is `Timestamp::now()` plus whole seconds, so stored
+        // values carry the clock's fraction.
+        let set = TokenSet::new(
+            AccessToken::new("a"),
+            None,
+            Some(ts("2026-12-06T00:00:00.123456789Z")),
+        );
+        let json = serde_json::to_string(&set).unwrap();
+        assert_eq!(
+            json,
+            r#"{"access_token":"a","refresh_token":null,"expires_at":"2026-12-06T00:00:00.123456789Z"}"#
+        );
+        assert_eq!(serde_json::from_str::<TokenSet>(&json).unwrap(), set);
+        let millis = TokenSet::new(
+            AccessToken::new("a"),
+            None,
+            Some(ts("2026-12-06T00:00:00.5Z")),
+        );
+        assert!(
+            serde_json::to_string(&millis)
+                .unwrap()
+                .contains(r#""expires_at":"2026-12-06T00:00:00.5Z""#)
         );
     }
 

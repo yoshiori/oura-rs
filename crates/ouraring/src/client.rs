@@ -117,8 +117,11 @@ impl Client {
 
     /// Fetches the user's personal information (`personal_info`).
     ///
-    /// Fails with [`Error::InvalidArgument`] without sending a request in
-    /// sandbox mode: the sandbox has no `personal_info` endpoint.
+    /// # Errors
+    ///
+    /// Any [error of a request](Error#errors-of-a-request), and
+    /// [`Error::InvalidArgument`], without sending a request, in sandbox mode:
+    /// the sandbox has no `personal_info` endpoint.
     pub async fn personal_info(&self) -> Result<PersonalInfo> {
         if self.is_sandbox() {
             return Err(Error::invalid_argument(
@@ -215,6 +218,7 @@ impl fmt::Debug for Client {
 ///     .build()?;
 /// # Ok::<(), ouraring::Error>(())
 /// ```
+#[must_use = "a ClientBuilder does nothing until build() is called"]
 pub struct ClientBuilder {
     tokens: Option<Box<dyn DynTokenSource>>,
     sandbox: bool,
@@ -297,7 +301,9 @@ impl ClientBuilder {
 
     /// Builds the client.
     ///
-    /// Fails with [`Error::InvalidConfig`] if no token source is set (outside
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if no token source is set (outside
     /// sandbox mode), the base URL or user agent is invalid, or the HTTP
     /// client cannot be initialized.
     pub fn build(self) -> Result<Client> {

@@ -11,7 +11,7 @@ use crate::auth::ClientSecret;
 use crate::client::{DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, parse_http_url, validate_user_agent};
 use crate::endpoint::validate_document_id;
 use crate::http::{decode_response, error_from_response};
-use crate::{Error, Result};
+use crate::{CredentialKind, Error, Result};
 
 const DEFAULT_BASE_URL: &str = "https://api.ouraring.com";
 const SUBSCRIPTION_PATH: &str = "/v2/webhook/subscription";
@@ -24,12 +24,27 @@ const APPLICATIONS_URL: &str = "https://cloud.ouraring.com/oauth/applications";
 ///
 /// Authenticates with the OAuth application's client ID and secret, sent as
 /// the `x-client-id` and `x-client-secret` headers; no user token is
-/// involved. Configuration errors (an invalid base URL, user agent or
-/// credentials) are reported by every call as [`Error::InvalidConfig`],
-/// without sending a request.
+/// involved.
+///
+/// Configuration errors surface where they can be detected:
+/// [`with_base_url`](Self::with_base_url) rejects an invalid URL itself,
+/// while empty or malformed credentials and an invalid user agent are
+/// reported by every call as [`Error::InvalidConfig`], without sending a
+/// request.
 ///
 /// `Debug` redacts the client secret. Cloning is cheap; clones made after the
 /// first request share its connection pool.
+///
+/// # Request errors
+///
+/// Every request method can return [`Error::InvalidConfig`] for the
+/// configuration problems above (or if the HTTP client cannot be
+/// initialized), and any [error of a request](Error#errors-of-a-request)
+/// except `TokenSource`: `Unauthorized` for wrong credentials, `Forbidden`
+/// for an unknown subscription ID, and `RateLimited`, which is never
+/// retried. Methods that take an `id` return [`Error::InvalidArgument`],
+/// without sending a request, if it contains characters other than ASCII
+/// letters, digits, `-`, `_`, `.` and `~`.
 ///
 /// # Panics
 ///
@@ -41,26 +56,40 @@ pub struct Admin {
     user_agent: String,
     timeout: Duration,
     base_url: String,
-    base_url_error: Option<String>,
     http: OnceLock<reqwest::Client>,
 }
 
 impl Admin {
     /// Uses the credentials of an application registered at
     /// <https://cloud.ouraring.com/oauth/applications>.
-    pub fn new(client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+    ///
+    /// The secret is a [`ClientSecret`], not a string, so that it cannot be
+    /// swapped with the client ID by accident:
+    ///
+    /// ```
+    /// use ouraring::ClientSecret;
+    /// use ouraring::webhook::Admin;
+    ///
+    /// let admin = Admin::new("my-client-id", ClientSecret::new("my-client-secret"));
+    /// # let _ = admin;
+    /// ```
+    ///
+    /// ```compile_fail
+    /// let admin = ouraring::webhook::Admin::new("my-client-id", "my-client-secret");
+    /// ```
+    pub fn new(client_id: impl Into<String>, client_secret: ClientSecret) -> Self {
         Self {
             client_id: client_id.into(),
-            client_secret: ClientSecret::new(client_secret),
+            client_secret,
             user_agent: DEFAULT_USER_AGENT.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             base_url: DEFAULT_BASE_URL.to_owned(),
-            base_url_error: None,
             http: OnceLock::new(),
         }
     }
 
     /// Overrides the `User-Agent` header (default `ouraring/<version>`).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
         self.user_agent = user_agent.into();
         self.http = OnceLock::new();
@@ -68,6 +97,7 @@ impl Admin {
     }
 
     /// Sets the total timeout of each request (default 30 seconds).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.http = OnceLock::new();
@@ -77,21 +107,19 @@ impl Admin {
     /// Overrides the API origin (default `https://api.ouraring.com`), for
     /// tests or proxies. Must be an `http` or `https` URL without
     /// credentials, query or fragment; a path prefix is kept.
-    pub fn with_base_url(mut self, base_url: &str) -> Self {
-        match parse_http_url(base_url) {
-            Ok(url) => {
-                self.base_url = url.as_str().trim_end_matches('/').to_owned();
-                self.base_url_error = None;
-            }
-            Err(why) => {
-                self.base_url = base_url.to_owned();
-                self.base_url_error = Some(format!(
-                    "the webhook base URL {base_url:?} {why}; pass an http(s) origin such as \
-                     {DEFAULT_BASE_URL}"
-                ));
-            }
-        }
-        self
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if `base_url` is not such a URL.
+    pub fn with_base_url(mut self, base_url: &str) -> Result<Self> {
+        let url = parse_http_url(base_url).map_err(|why| {
+            Error::invalid_config(format!(
+                "the webhook base URL {base_url:?} {why}; pass an http(s) origin such as \
+                 {DEFAULT_BASE_URL}"
+            ))
+        })?;
+        self.base_url = url.as_str().trim_end_matches('/').to_owned();
+        Ok(self)
     }
 
     /// The application's client ID.
@@ -101,6 +129,10 @@ impl Admin {
 
     /// Lists the application's subscriptions
     /// (`GET /v2/webhook/subscription`). The list is not paginated.
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn list(&self) -> Result<Vec<Subscription>> {
         self.json(Method::GET, SUBSCRIPTION_PATH.to_owned(), None)
             .await
@@ -110,6 +142,10 @@ impl Admin {
     ///
     /// Oura verifies the callback URL before answering; see the
     /// [module documentation](super#receiving-events).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn create(&self, request: &CreateSubscription) -> Result<Subscription> {
         let body = json_body(request)?;
         self.json(Method::POST, SUBSCRIPTION_PATH.to_owned(), Some(body))
@@ -117,12 +153,20 @@ impl Admin {
     }
 
     /// Fetches one subscription (`GET /v2/webhook/subscription/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn get(&self, id: &str) -> Result<Subscription> {
         self.json(Method::GET, subscription_path(SUBSCRIPTION_PATH, id)?, None)
             .await
     }
 
     /// Changes a subscription (`PUT /v2/webhook/subscription/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn update(&self, id: &str, request: &UpdateSubscription) -> Result<Subscription> {
         let path = subscription_path(SUBSCRIPTION_PATH, id)?;
         let body = json_body(request)?;
@@ -132,12 +176,20 @@ impl Admin {
     /// Extends a subscription's
     /// [`expiration_time`](Subscription::expiration_time)
     /// (`PUT /v2/webhook/subscription/renew/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn renew(&self, id: &str) -> Result<Subscription> {
         self.json(Method::PUT, subscription_path(RENEW_PATH, id)?, None)
             .await
     }
 
     /// Deletes a subscription (`DELETE /v2/webhook/subscription/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.send(
             Method::DELETE,
@@ -177,15 +229,12 @@ impl Admin {
         if response.status().is_success() {
             return Ok(response);
         }
-        Err(error_from_response(response).await)
+        Err(error_from_response(response, CredentialKind::ClientCredentials).await)
     }
 
     /// Checks the configuration and returns the HTTP client and the two
     /// credential headers.
     fn prepare(&self) -> Result<(&reqwest::Client, HeaderValue, HeaderValue)> {
-        if let Some(message) = &self.base_url_error {
-            return Err(Error::invalid_config(message.clone()));
-        }
         let client_id = credential_header(&self.client_id, "client ID")?;
         let mut client_secret =
             credential_header(self.client_secret.expose_secret(), "client secret")?;
@@ -257,7 +306,7 @@ mod tests {
 
     #[test]
     fn debug_redacts_the_client_secret() {
-        let admin = Admin::new("my-client", "very-secret-client");
+        let admin = Admin::new("my-client", ClientSecret::new("very-secret-client"));
         let debug = format!("{admin:?}");
         assert!(!debug.contains("very-secret-client"), "{debug}");
         assert!(debug.contains("my-client"), "{debug}");
@@ -267,14 +316,18 @@ mod tests {
     fn secret_header_is_marked_sensitive() {
         // Sensitive values are hidden from hyper's `Debug` and never indexed
         // by HTTP/2 header compression.
-        let (_, client_id, client_secret) = Admin::new("id", "secret").prepare().unwrap();
+        let (_, client_id, client_secret) = Admin::new("id", ClientSecret::new("secret"))
+            .prepare()
+            .unwrap();
         assert!(client_secret.is_sensitive());
         assert!(!client_id.is_sensitive());
     }
 
     #[test]
     fn base_url_is_validated_and_normalized() {
-        let admin = Admin::new("id", "secret").with_base_url("http://127.0.0.1:8080/proxy/");
+        let admin = Admin::new("id", ClientSecret::new("secret"))
+            .with_base_url("http://127.0.0.1:8080/proxy/")
+            .unwrap();
         assert_eq!(admin.base_url, "http://127.0.0.1:8080/proxy");
         assert!(admin.prepare().is_ok());
         for bad in [
@@ -284,17 +337,12 @@ mod tests {
             "https://user:pw@api.ouraring.com",
             "https://api.ouraring.com/?x=1",
         ] {
-            let err = Admin::new("id", "secret")
+            let err = Admin::new("id", ClientSecret::new("secret"))
                 .with_base_url(bad)
-                .prepare()
                 .unwrap_err();
             assert!(matches!(err, Error::InvalidConfig { .. }), "{bad}: {err:?}");
             assert!(err.to_string().contains("base URL"), "{err}");
         }
-        let fixed = Admin::new("id", "secret")
-            .with_base_url("nope")
-            .with_base_url(DEFAULT_BASE_URL);
-        assert!(fixed.prepare().is_ok());
     }
 
     #[test]
@@ -305,13 +353,15 @@ mod tests {
             ("bad\nid", "secret", "client ID is not a valid"),
             ("id", "very-secret\nvalue", "client secret is not a valid"),
         ] {
-            let err = Admin::new(id, secret).prepare().unwrap_err();
+            let err = Admin::new(id, ClientSecret::new(secret))
+                .prepare()
+                .unwrap_err();
             assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
             let message = err.to_string();
             assert!(message.contains(needle), "{message}");
             assert!(!message.contains("very-secret"), "{message}");
         }
-        let err = Admin::new("id", "secret")
+        let err = Admin::new("id", ClientSecret::new("secret"))
             .with_user_agent("bad\nagent")
             .prepare()
             .unwrap_err();

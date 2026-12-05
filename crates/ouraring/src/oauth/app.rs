@@ -10,7 +10,7 @@ use super::{AuthorizationRequest, Scope, TokenSet};
 use crate::auth::{ClientSecret, RefreshToken};
 use crate::client::{DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, parse_http_url, validate_user_agent};
 use crate::http::{decode, truncated};
-use crate::{AccessToken, Error, Result};
+use crate::{AccessToken, Error, OAuthErrorCode, Result};
 
 const AUTHORIZE_URL: &str = "https://cloud.ouraring.com/oauth/authorize";
 const TOKEN_URL: &str = "https://api.ouraring.com/oauth/token";
@@ -24,11 +24,25 @@ const REVOKE_URL: &str = "https://api.ouraring.com/oauth/revoke";
 /// [`authorize`](Self::authorize) builds the URL to send the user to,
 /// [`exchange_code`](Self::exchange_code) turns the code from the redirect
 /// into tokens, [`refresh`](Self::refresh) renews them and
-/// [`revoke`](Self::revoke) ends the grant. Configuration errors (an invalid
-/// endpoint or user agent) are reported by those methods as
-/// [`Error::InvalidConfig`].
+/// [`revoke`](Self::revoke) ends the grant.
+///
+/// Configuration errors surface where they can be detected:
+/// [`with_endpoints`](Self::with_endpoints) rejects an invalid URL itself,
+/// while an empty client ID or redirect URI and an invalid user agent are
+/// reported by each of those methods as [`Error::InvalidConfig`], before any
+/// request is sent.
 ///
 /// `Debug` redacts the client secret. Cloning is cheap enough to do per login.
+///
+/// # Token request errors
+///
+/// [`exchange_code`](Self::exchange_code), [`refresh`](Self::refresh) and
+/// [`revoke`](Self::revoke) return [`Error::InvalidConfig`] for the
+/// configuration problems above (or if the HTTP client cannot be
+/// initialized), [`Error::OAuth`] when Oura answers with an OAuth error,
+/// [`Error::Api`] for another non-success status, [`Error::Transport`] if the
+/// request could not be sent, and (except `revoke`) [`Error::Decode`] if the
+/// token response does not match the expected shape.
 ///
 /// # Panics
 ///
@@ -44,34 +58,57 @@ pub struct App {
     authorize_url: String,
     token_url: String,
     revoke_url: String,
-    endpoint_error: Option<String>,
     http: OnceLock<reqwest::Client>,
 }
 
 impl App {
     /// Describes a registered application. `redirect_uri` must be one of the
     /// redirect URIs registered for it, character for character.
+    ///
+    /// The secret is a [`ClientSecret`], not a string, so that it cannot be
+    /// swapped with the client ID or the redirect URI by accident (both end
+    /// up in the authorization URL the browser opens):
+    ///
+    /// ```
+    /// use ouraring::ClientSecret;
+    /// use ouraring::oauth::App;
+    ///
+    /// let app = App::new(
+    ///     "my-client-id",
+    ///     ClientSecret::new("my-client-secret"),
+    ///     "http://localhost:8080/callback",
+    /// );
+    /// # let _ = app;
+    /// ```
+    ///
+    /// ```compile_fail
+    /// let app = ouraring::oauth::App::new(
+    ///     "my-client-id",
+    ///     "my-client-secret",
+    ///     "http://localhost:8080/callback",
+    /// );
+    /// ```
     pub fn new(
         client_id: impl Into<String>,
-        client_secret: impl Into<String>,
+        client_secret: ClientSecret,
         redirect_uri: impl Into<String>,
     ) -> Self {
         Self {
             client_id: client_id.into(),
-            client_secret: ClientSecret::new(client_secret),
+            client_secret,
             redirect_uri: redirect_uri.into(),
             user_agent: DEFAULT_USER_AGENT.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             authorize_url: AUTHORIZE_URL.to_owned(),
             token_url: TOKEN_URL.to_owned(),
             revoke_url: REVOKE_URL.to_owned(),
-            endpoint_error: None,
             http: OnceLock::new(),
         }
     }
 
     /// Overrides the `User-Agent` of token requests (default
     /// `ouraring/<version>`).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
         self.user_agent = user_agent.into();
         self.http = OnceLock::new();
@@ -79,6 +116,7 @@ impl App {
     }
 
     /// Sets the total timeout of each token request (default 30 seconds).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.http = OnceLock::new();
@@ -87,34 +125,31 @@ impl App {
 
     /// Overrides Oura's OAuth endpoints, for tests or proxies. Each must be an
     /// `http` or `https` URL without credentials, query or fragment.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] naming the first URL that is not such a URL.
     pub fn with_endpoints(
         mut self,
         authorize_url: &str,
         token_url: &str,
         revoke_url: &str,
-    ) -> Self {
-        self.endpoint_error = None;
-        for (name, url) in [
-            ("authorize", authorize_url),
-            ("token", token_url),
-            ("revoke", revoke_url),
+    ) -> Result<Self> {
+        for (name, url, example) in [
+            ("authorize", authorize_url, AUTHORIZE_URL),
+            ("token", token_url, TOKEN_URL),
+            ("revoke", revoke_url, REVOKE_URL),
         ] {
-            if let Err(why) = parse_http_url(url) {
-                self.endpoint_error = Some(format!(
-                    "the {name} URL {url:?} {why}; pass an http(s) URL such as {}",
-                    match name {
-                        "authorize" => AUTHORIZE_URL,
-                        "token" => TOKEN_URL,
-                        _ => REVOKE_URL,
-                    }
-                ));
-                break;
-            }
+            parse_http_url(url).map_err(|why| {
+                Error::invalid_config(format!(
+                    "the {name} URL {url:?} {why}; pass an http(s) URL such as {example}"
+                ))
+            })?;
         }
         self.authorize_url = authorize_url.to_owned();
         self.token_url = token_url.to_owned();
         self.revoke_url = revoke_url.to_owned();
-        self
+        Ok(self)
     }
 
     /// The application's client ID.
@@ -132,13 +167,24 @@ impl App {
     ///
     /// `scopes` must not be empty (pass [`Scope::ALL`] for everything). Keep
     /// the returned request until the user comes back to the redirect URI.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for an empty client ID or redirect URI, an
+    /// invalid user agent, or if the system's random number generator fails;
+    /// [`Error::InvalidArgument`] if `scopes` is empty or holds an unknown
+    /// scope. Nothing is sent.
     pub fn authorize(&self, scopes: &[Scope]) -> Result<AuthorizationRequest> {
         self.check_config()?;
         let scope = scope_param(scopes)?;
         let state = random_token()?;
         let pkce_verifier = PkceVerifier::generate()?;
-        let mut url = reqwest::Url::parse(&self.authorize_url)
-            .expect("the authorize URL was validated by check_config");
+        // The URL is the default or was validated by `with_endpoints`.
+        let mut url = reqwest::Url::parse(&self.authorize_url).map_err(|e| {
+            Error::invalid_config(format!(
+                "the authorize URL could not be parsed ({e}); pass a valid one to with_endpoints"
+            ))
+        })?;
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.client_id)
@@ -162,6 +208,10 @@ impl App {
     ///
     /// Save the result in a [`TokenStore`](super::TokenStore) right away: it
     /// holds the only refresh token.
+    ///
+    /// # Errors
+    ///
+    /// See [token request errors](Self#token-request-errors).
     pub async fn exchange_code(
         &self,
         code: &str,
@@ -197,6 +247,12 @@ impl App {
     /// no longer works, and the returned set must be saved before anything
     /// else. [`RefreshingTokenSource`](super::RefreshingTokenSource) does this
     /// for you.
+    ///
+    /// # Errors
+    ///
+    /// See [token request errors](Self#token-request-errors);
+    /// [`OAuthErrorCode::InvalidGrant`](crate::OAuthErrorCode::InvalidGrant)
+    /// means the refresh token is spent, revoked or expired.
     pub async fn refresh(&self, refresh_token: &RefreshToken) -> Result<TokenSet> {
         self.refresh_at(refresh_token, Timestamp::now()).await
     }
@@ -220,6 +276,12 @@ impl App {
 
     /// Revokes the grant behind `access_token` (`POST /oauth/revoke`), for
     /// example on logout. Delete the stored tokens as well.
+    ///
+    /// # Errors
+    ///
+    /// See [token request errors](Self#token-request-errors). Oura answers
+    /// [`OAuthErrorCode::InvalidToken`](crate::OAuthErrorCode::InvalidToken)
+    /// for a token that is already invalid, which a logout can treat as done.
     pub async fn revoke(&self, access_token: &AccessToken) -> Result<()> {
         let response = self
             .http()?
@@ -256,9 +318,6 @@ impl App {
     }
 
     fn check_config(&self) -> Result<()> {
-        if let Some(message) = &self.endpoint_error {
-            return Err(Error::invalid_config(message.clone()));
-        }
         if self.client_id.trim().is_empty() {
             return Err(Error::invalid_config(
                 "the OAuth client ID is empty; copy it from https://cloud.ouraring.com/oauth/applications",
@@ -353,7 +412,7 @@ async fn oauth_error(response: reqwest::Response) -> Error {
 fn oauth_error_from_body(status: u16, body: &[u8]) -> Error {
     match serde_json::from_slice::<OAuthErrorBody>(body) {
         Ok(parsed) => Error::OAuth {
-            error: parsed.error,
+            error: OAuthErrorCode::from(parsed.error.as_str()),
             description: parsed.error_description,
         },
         Err(_) => Error::Api {
@@ -370,7 +429,7 @@ mod tests {
     fn app() -> App {
         App::new(
             "my-client",
-            "client-secret-value",
+            ClientSecret::new("client-secret-value"),
             "http://localhost:8080/callback",
         )
     }
@@ -451,41 +510,59 @@ mod tests {
     }
 
     #[test]
-    fn invalid_configuration_is_reported_on_use() {
-        let bad = app().with_endpoints(
-            "https://cloud.ouraring.com/oauth/authorize",
-            "ftp://example.com/token",
-            "https://api.ouraring.com/oauth/revoke",
-        );
-        let err = bad.authorize(Scope::ALL).unwrap_err();
+    fn invalid_endpoints_are_rejected_by_with_endpoints() {
+        let err = app()
+            .with_endpoints(AUTHORIZE_URL, "ftp://example.com/token", REVOKE_URL)
+            .unwrap_err();
         assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
         assert!(err.to_string().contains("token URL"), "{err}");
-        for bad_url in [
-            "not a url",
-            "https://a.example/t?x=1",
-            "https://u:p@a.example/t",
+        for (urls, name) in [
+            (["not a url", TOKEN_URL, REVOKE_URL], "authorize URL"),
+            (
+                [AUTHORIZE_URL, "https://a.example/t?x=1", REVOKE_URL],
+                "token URL",
+            ),
+            (
+                [AUTHORIZE_URL, TOKEN_URL, "https://u:p@a.example/t"],
+                "revoke URL",
+            ),
         ] {
-            let err = app()
-                .with_endpoints(bad_url, TOKEN_URL, REVOKE_URL)
-                .authorize(Scope::ALL)
-                .unwrap_err();
+            let err = app().with_endpoints(urls[0], urls[1], urls[2]).unwrap_err();
             assert!(
                 matches!(err, Error::InvalidConfig { .. }),
-                "{bad_url}: {err:?}"
+                "{urls:?}: {err:?}"
             );
+            assert!(err.to_string().contains(name), "{err}");
         }
-        let fixed = bad.with_endpoints(AUTHORIZE_URL, TOKEN_URL, REVOKE_URL);
-        assert!(fixed.authorize(Scope::ALL).is_ok());
+        let app = app()
+            .with_endpoints(
+                "http://127.0.0.1:1/authorize",
+                "http://127.0.0.1:1/token",
+                "http://127.0.0.1:1/revoke",
+            )
+            .unwrap();
+        assert!(
+            app.authorize(Scope::ALL)
+                .unwrap()
+                .url()
+                .starts_with("http://127.0.0.1:1/authorize?")
+        );
+    }
+
+    #[test]
+    fn invalid_credentials_and_user_agent_are_reported_on_use() {
         let err = app()
             .with_user_agent("bad\nagent")
             .authorize(Scope::ALL)
             .unwrap_err();
         assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
-        let err = App::new("", "s", "http://localhost/cb")
+        let err = App::new("", ClientSecret::new("s"), "http://localhost/cb")
             .authorize(Scope::ALL)
             .unwrap_err();
         assert!(err.to_string().contains("client ID"), "{err}");
-        let err = App::new("id", "s", " ").authorize(Scope::ALL).unwrap_err();
+        let err = App::new("id", ClientSecret::new("s"), " ")
+            .authorize(Scope::ALL)
+            .unwrap_err();
         assert!(err.to_string().contains("redirect URI"), "{err}");
     }
 
@@ -509,12 +586,20 @@ mod tests {
         let body = br#"{"status": 400, "error": "invalid_client", "error_description": "Invalid client_id."}"#;
         assert!(matches!(
             oauth_error_from_body(400, body),
-            Error::OAuth { error, description }
-                if error == "invalid_client" && description.as_deref() == Some("Invalid client_id.")
+            Error::OAuth { error: OAuthErrorCode::InvalidClient, description }
+                if description.as_deref() == Some("Invalid client_id.")
         ));
         assert!(matches!(
             oauth_error_from_body(400, br#"{"error":"invalid_grant"}"#),
-            Error::OAuth { error, description: None } if error == "invalid_grant"
+            Error::OAuth {
+                error: OAuthErrorCode::InvalidGrant,
+                description: None
+            }
+        ));
+        // A code this crate does not know keeps its spelling.
+        assert!(matches!(
+            oauth_error_from_body(400, br#"{"error":"slow_down"}"#),
+            Error::OAuth { error: OAuthErrorCode::Unknown(code), .. } if code.as_str() == "slow_down"
         ));
         assert!(matches!(
             oauth_error_from_body(502, b"<html>Bad Gateway</html>"),

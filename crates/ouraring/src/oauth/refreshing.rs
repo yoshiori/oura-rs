@@ -6,12 +6,11 @@ use jiff::Timestamp;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::{App, TokenSet, TokenStore};
-use crate::{AccessToken, Error, Result, TokenSource};
+use crate::{AccessToken, Error, OAuthErrorCode, ReauthReason, Result, TokenSource};
 
 /// Refresh this long before the recorded expiry, so that a token does not
 /// expire between being handed out and reaching Oura.
 const DEFAULT_EXPIRY_SKEW: Duration = Duration::from_secs(60);
-const INVALID_GRANT: &str = "invalid_grant";
 
 type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
@@ -37,10 +36,13 @@ type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 /// - A token stored without an expiry is used until the API answers HTTP 401,
 ///   which forces a refresh ([`renew`](TokenSource::renew)).
 ///
+/// # Errors
+///
 /// Nothing stored, no refresh token, or a refresh token Oura rejects with
 /// `invalid_grant` give [`Error::ReauthRequired`]: run the login flow again.
 /// Other refresh failures (network, server errors) are returned unchanged and
-/// leave the stored tokens as they were.
+/// leave the stored tokens as they were. Errors of the store's `load`, `save`
+/// and `lock` are returned as they are.
 ///
 /// # Panics
 ///
@@ -83,6 +85,7 @@ impl<S: TokenStore> RefreshingTokenSource<S> {
 
     /// Refreshes once the access token expires within `skew` (default 60
     /// seconds).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_expiry_skew(mut self, skew: Duration) -> Self {
         self.skew = skew;
         self
@@ -140,6 +143,20 @@ impl<S: TokenStore> TokenSource for RefreshingTokenSource<S> {
     }
 }
 
+/// Clones share the cached tokens and serialize their refreshes like one
+/// source, whatever the store's [`lock`](TokenStore::lock) does. The store
+/// itself need not be `Clone`.
+impl<S: TokenStore> Clone for RefreshingTokenSource<S> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            state: self.state.clone(),
+            skew: self.skew,
+            clock: self.clock.clone(),
+        }
+    }
+}
+
 impl<S: TokenStore> fmt::Debug for RefreshingTokenSource<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RefreshingTokenSource")
@@ -186,13 +203,17 @@ impl<S: TokenStore> Refresh<S> {
         // and then our refresh token is spent.
         let Some(stored) = store.load().await? else {
             state.current = None;
-            return Err(Error::reauth_required("no tokens are stored"));
+            return Err(Error::reauth_required(
+                ReauthReason::NoTokensStored,
+                "no tokens are stored",
+            ));
         };
         if self.usable(&stored) {
             return Ok(adopt(&mut state, stored));
         }
         let Some(refresh_token) = stored.refresh_token().cloned() else {
             return Err(Error::reauth_required(
+                ReauthReason::NoRefreshToken,
                 "the access token has expired and no refresh token is stored",
             ));
         };
@@ -212,7 +233,10 @@ impl<S: TokenStore> Refresh<S> {
                 }
                 Ok(adopt(&mut state, refreshed))
             }
-            Err(Error::OAuth { error, description }) if error == INVALID_GRANT => {
+            Err(Error::OAuth {
+                error: error @ OAuthErrorCode::InvalidGrant,
+                description,
+            }) => {
                 // A store without a working lock may have been rotated by
                 // another process between our load and our request.
                 if let Some(latest) = store.load().await?
@@ -221,10 +245,13 @@ impl<S: TokenStore> Refresh<S> {
                 {
                     return Ok(adopt(&mut state, latest));
                 }
-                Err(Error::reauth_required(format!(
-                    "Oura rejected the stored refresh token ({error}{})",
-                    description.map_or_else(String::new, |d| format!(": {d}"))
-                )))
+                Err(Error::reauth_required(
+                    ReauthReason::RefreshTokenRejected,
+                    format!(
+                        "Oura rejected the stored refresh token ({error}{})",
+                        description.map_or_else(String::new, |d| format!(": {d}"))
+                    ),
+                ))
             }
             Err(e) => Err(e),
         }

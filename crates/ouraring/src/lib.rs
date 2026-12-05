@@ -64,6 +64,20 @@
 //! [`oauth::RefreshingTokenSource`] also panic outside a Tokio runtime; see
 //! their `# Panics` sections. Building a [`Client`] needs no runtime.
 //!
+//! # Features
+//!
+//! - `rustls` (default): HTTPS through rustls, with the aws-lc-rs crypto
+//!   provider and the platform's certificate verifier.
+//!
+//! The crate also builds with no TLS feature (`default-features = false`),
+//! so that other TLS backends can be added as features later without
+//! breaking such builds. Without one, clients, [`oauth::App`] and
+//! [`webhook::Admin`] still build, and plain-`http` URLs (a local proxy, a
+//! mock server in tests) work. Every request to an `https` URL, which
+//! includes all of Oura's endpoints, fails with [`Error::Transport`]
+//! before any connection is made; its source chain ends in reqwest's
+//! "invalid URL, scheme is not http".
+//!
 //! # Known limitations of 0.1
 //!
 //! - **Date ranges.** [`Collection::list`] sends its [`DateRange`] to Oura as
@@ -107,6 +121,7 @@
 
 mod auth;
 mod client;
+mod decode_reason;
 mod endpoint;
 mod error;
 mod http;
@@ -116,19 +131,22 @@ mod offset_datetime;
 mod pages;
 mod range;
 mod retry;
+mod unknown;
 pub mod webhook;
 
-pub use auth::{AccessToken, StaticToken, TokenSource};
+pub use auth::{AccessToken, ClientSecret, StaticToken, TokenSource};
 pub use client::{Client, ClientBuilder};
+pub use decode_reason::{DecodeReason, JsonKind};
 pub use endpoint::{
     Collection, Document, ENDPOINTS, EndpointInfo, EndpointKind, Listing, Raw, Record, Sample,
     Series,
 };
-pub use error::{Error, Result, ValidationIssue};
+pub use error::{CredentialKind, Error, OAuthErrorCode, ReauthReason, Result, ValidationIssue};
 pub use offset_datetime::{OffsetDateTime, ParseOffsetDateTimeError};
 pub use pages::{Page, Pages};
 pub use range::{DateRange, DateTimeRange};
 pub use retry::RetryPolicy;
+pub use unknown::UnknownValue;
 
 /// The `jiff` crate, re-exported because its date and time types appear in
 /// this crate's API.
@@ -175,7 +193,7 @@ mod send_sync {
         assert_send(&client.ring_configuration().get("id"));
         assert_send(&client.ring_configuration().list().all());
         assert_send(&client.personal_info());
-        let admin = webhook::Admin::new("id", "secret");
+        let admin = webhook::Admin::new("id", ClientSecret::new("secret"));
         assert_send(&admin.list());
         assert_send(&admin.delete("id"));
     }

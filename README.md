@@ -137,9 +137,10 @@ application, so `ouraring::webhook::Admin` authenticates with the client ID and
 secret instead of a user token:
 
 ```rust,no_run
+use ouraring::ClientSecret;
 use ouraring::webhook::{Admin, CreateSubscription, DataType, Operation};
 
-async fn subscribe(client_id: &str, client_secret: &str) -> ouraring::Result<()> {
+async fn subscribe(client_id: &str, client_secret: ClientSecret) -> ouraring::Result<()> {
     let admin = Admin::new(client_id, client_secret).with_user_agent("my-app/1.0");
     let subscription = admin
         .create(&CreateSubscription::new(

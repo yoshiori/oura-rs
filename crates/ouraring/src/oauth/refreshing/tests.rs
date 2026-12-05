@@ -9,9 +9,9 @@ use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::*;
-use crate::Client;
-use crate::auth::RefreshToken;
+use crate::auth::{ClientSecret, RefreshToken};
 use crate::oauth::{FileTokenStore, MemoryTokenStore};
+use crate::{Client, ReauthReason};
 
 const TOKEN_PATH: &str = "/oauth/token";
 const SLEEP_PATH: &str = "/v2/usercollection/daily_sleep";
@@ -53,11 +53,17 @@ impl FakeClock {
 
 fn app(server: &MockServer) -> App {
     let uri = server.uri();
-    App::new("client-id", "client-secret", "http://localhost/cb").with_endpoints(
+    App::new(
+        "client-id",
+        ClientSecret::new("client-secret"),
+        "http://localhost/cb",
+    )
+    .with_endpoints(
         &format!("{uri}/oauth/authorize"),
         &format!("{uri}{TOKEN_PATH}"),
         &format!("{uri}/oauth/revoke"),
     )
+    .expect("valid test endpoints")
 }
 
 fn source<S: TokenStore>(
@@ -324,7 +330,16 @@ async fn invalid_grant_requires_a_new_login_and_keeps_the_store() {
 
     let err = access(&source).await.unwrap_err();
 
-    assert!(matches!(err, Error::ReauthRequired { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::ReauthRequired {
+                reason: ReauthReason::RefreshTokenRejected,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
     let message = err.to_string();
     assert!(message.contains("invalid_grant"), "{message}");
     assert!(message.contains("login flow again"), "{message}");
@@ -398,12 +413,30 @@ async fn missing_tokens_or_refresh_token_require_a_new_login() {
     let err = access(&source(&server, MemoryTokenStore::new(), &clock))
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::ReauthRequired { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::ReauthRequired {
+                reason: ReauthReason::NoTokensStored,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
     assert!(err.to_string().contains("no tokens are stored"), "{err}");
 
     let store = MemoryTokenStore::with_tokens(tokens("a0", None, expires_in(-1)));
     let err = access(&source(&server, store, &clock)).await.unwrap_err();
-    assert!(matches!(err, Error::ReauthRequired { .. }), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::ReauthRequired {
+                reason: ReauthReason::NoRefreshToken,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
     assert!(err.to_string().contains("no refresh token"), "{err}");
 
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -490,6 +523,38 @@ async fn sources_sharing_a_store_reload_it_instead_of_spending_the_refresh_token
         .await
         .unwrap();
     assert_eq!(renewed, Some(AccessToken::new("a1")));
+}
+
+#[tokio::test]
+async fn clones_refresh_once_even_with_a_store_that_cannot_lock() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(TOKEN_PATH))
+        .respond_with(token_response("a1", "r1").set_delay(Duration::from_millis(100)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let clock = FakeClock::new();
+    // Without a store lock, only the state the clones share can keep them
+    // from spending the refresh token twice.
+    let store = UnlockedStore::default();
+    store
+        .0
+        .set(Some(tokens("a0", Some("r0"), expires_in(3600))));
+    let first = source(&server, store, &clock);
+    let second = first.clone();
+    clock.advance(3600);
+
+    let (a, b) =
+        within_test_timeout(async { tokio::join!(first.access_token(), second.access_token()) })
+            .await;
+    assert_eq!(a.unwrap(), AccessToken::new("a1"));
+    assert_eq!(b.unwrap(), AccessToken::new("a1"));
+    let renewed = within_test_timeout(second.renew(&AccessToken::new("a0")))
+        .await
+        .unwrap();
+    assert_eq!(renewed, Some(AccessToken::new("a1")));
+    assert_eq!(token_requests(&server).await, 1);
 }
 
 #[tokio::test]
@@ -591,7 +656,11 @@ async fn client_renews_once_after_a_401_and_retries() {
 #[test]
 fn debug_has_no_secrets() {
     let source = RefreshingTokenSource::new(
-        App::new("client-id", "client-secret-value", "http://localhost/cb"),
+        App::new(
+            "client-id",
+            ClientSecret::new("client-secret-value"),
+            "http://localhost/cb",
+        ),
         MemoryTokenStore::with_tokens(tokens("access-secret", Some("refresh-secret"), None)),
     );
     let debug = format!("{source:?}");

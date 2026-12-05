@@ -9,7 +9,7 @@ use std::time::Duration;
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
 use ouraring::models::DailySleep;
-use ouraring::{AccessToken, Client, Error, RetryPolicy, TokenSource};
+use ouraring::{AccessToken, Client, CredentialKind, Error, RetryPolicy, TokenSource};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -196,6 +196,62 @@ async fn next_page_and_next_walk_the_same_pages() {
     assert_eq!(items.next().await.unwrap().unwrap().id, "a");
     assert_eq!(items.next().await.unwrap().unwrap().id, "b");
     assert!(items.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn next_page_dropped_mid_request_loses_and_repeats_nothing() {
+    const ABANDON_AFTER: Duration = Duration::from_millis(200);
+    const TOO_LATE: Duration = Duration::from_secs(30);
+    let server = MockServer::start().await;
+    // Mocks match in mount order: each page's first request gets the slow
+    // answer (once), every later request the prompt one.
+    for (token, page) in [
+        (None, sleep_page(&["a"], Some("t1"))),
+        (Some("t1"), sleep_page(&["b"], None)),
+    ] {
+        for slow in [true, false] {
+            let mock = match token {
+                None => Mock::given(path(SLEEP_PATH)).and(query_param_is_missing("next_token")),
+                Some(t) => Mock::given(path(SLEEP_PATH)).and(query_param("next_token", t)),
+            };
+            if slow {
+                mock.respond_with(page.clone().set_delay(TOO_LATE))
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+            } else {
+                mock.respond_with(page.clone()).mount(&server).await;
+            }
+        }
+    }
+    let mut pages = client(&server).daily_sleep().list(..);
+
+    let ids = within_test_timeout(async {
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let abandoned = tokio::time::timeout(ABANDON_AFTER, pages.next_page()).await;
+            assert!(abandoned.is_err(), "the slow answer arrived in time");
+            let page = pages.next_page().await.unwrap().unwrap();
+            ids.extend(page.into_items().into_iter().map(|d| d.id));
+        }
+        assert!(pages.next_page().await.unwrap().is_none());
+        ids
+    })
+    .await;
+
+    assert_eq!(ids, ["a", "b"]);
+    let tokens: Vec<Option<String>> = requests(&server)
+        .await
+        .iter()
+        .map(|r| {
+            query_of(r)
+                .into_iter()
+                .find(|(k, _)| k == "next_token")
+                .map(|(_, v)| v)
+        })
+        .collect();
+    let t1 = Some("t1".to_owned());
+    assert_eq!(tokens, [None, None, t1.clone(), t1]);
 }
 
 #[tokio::test]
@@ -386,7 +442,7 @@ async fn unauthorized_with_static_token_is_not_retried() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, Error::Unauthorized { detail, .. } if detail == "token expired"),
+        matches!(&err, Error::Unauthorized { detail, credentials: CredentialKind::AccessToken, .. } if detail == "token expired"),
         "{err:?}"
     );
     assert_eq!(requests(&server).await.len(), 1);
@@ -552,7 +608,7 @@ async fn statuses_map_to_error_variants() {
     );
     let err = raw.get("/status/403", &[]).await.unwrap_err();
     assert!(
-        matches!(&err, Error::Forbidden { detail, .. } if detail == "no scope"),
+        matches!(&err, Error::Forbidden { detail, credentials: CredentialKind::AccessToken, .. } if detail == "no scope"),
         "{err:?}"
     );
     let err = raw.get("/status/404", &[]).await.unwrap_err();
@@ -799,6 +855,110 @@ async fn decode_errors_name_the_path_but_not_the_body() {
             "{rendered}"
         );
         assert!(!rendered.contains("private-health-marker"), "{rendered}");
+    }
+}
+
+/// Every message `error` can produce: `Display`, both `Debug` forms, and
+/// each message along the `source()` chain.
+fn everything_printed(error: &Error) -> Vec<String> {
+    let mut printed = vec![
+        error.to_string(),
+        format!("{error:?}"),
+        format!("{error:#?}"),
+    ];
+    let mut next = std::error::Error::source(error);
+    while let Some(cause) = next {
+        printed.push(cause.to_string());
+        printed.push(format!("{cause:?}"));
+        next = cause.source();
+    }
+    printed
+}
+
+#[tokio::test]
+async fn decode_errors_never_show_the_value_that_failed() {
+    use ouraring::{DecodeReason, JsonKind};
+
+    const CANARY_STRING: &str = "CANARY-7f3a";
+    const CANARY_INTEGER: &str = "424242";
+    const CANARY_FLOAT: &str = "4242.75";
+    const CANARY_DATE: &str = "1999-13-42";
+    const CANARY_TIMESTAMP: &str = "2026-11-01T99:42:00+09:00";
+    let mismatch = |expected, found| DecodeReason::InvalidType { expected, found };
+    let with_field = |field: &str, value: Value| {
+        let mut doc = sleep_doc("ok");
+        doc[field] = value;
+        doc
+    };
+    let mut missing_day = sleep_doc(CANARY_STRING);
+    missing_day.as_object_mut().unwrap().remove("day");
+    let page = |doc: Value| json!({ "data": [doc], "next_token": null }).to_string();
+    let cases: Vec<(String, &str, DecodeReason, &str)> = vec![
+        (
+            page(with_field("score", json!(CANARY_STRING))),
+            CANARY_STRING,
+            mismatch(JsonKind::Integer, JsonKind::String),
+            "data[0].score",
+        ),
+        (
+            page(with_field("id", json!(424_242))),
+            CANARY_INTEGER,
+            mismatch(JsonKind::String, JsonKind::Integer),
+            "data[0].id",
+        ),
+        (
+            page(with_field("score", json!(4242.75))),
+            CANARY_FLOAT,
+            mismatch(JsonKind::Integer, JsonKind::Number),
+            "data[0].score",
+        ),
+        (
+            page(with_field("day", json!(CANARY_DATE))),
+            CANARY_DATE,
+            DecodeReason::Unparseable,
+            "data[0].day",
+        ),
+        (
+            page(with_field("timestamp", json!(CANARY_TIMESTAMP))),
+            CANARY_TIMESTAMP,
+            DecodeReason::Unparseable,
+            "data[0].timestamp",
+        ),
+        (
+            page(missing_day),
+            CANARY_STRING,
+            DecodeReason::MissingField,
+            "data[0].day",
+        ),
+        (
+            format!(r#"{{"data": [{{"id": "{CANARY_STRING}"#),
+            CANARY_STRING,
+            DecodeReason::Truncated,
+            "data[0].id",
+        ),
+    ];
+
+    for (body, canary, reason, expected_path) in cases {
+        let server = MockServer::start().await;
+        Mock::given(path(SLEEP_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "application/json"))
+            .mount(&server)
+            .await;
+        let err = within_test_timeout(client(&server).daily_sleep().list(..).all())
+            .await
+            .unwrap_err();
+
+        for printed in everything_printed(&err) {
+            assert!(!printed.contains(canary), "{body} leaked into: {printed}");
+        }
+        let Error::Decode {
+            path, reason: got, ..
+        } = &err
+        else {
+            panic!("{body}: {err:?}");
+        };
+        assert_eq!((path.as_str(), *got), (expected_path, reason), "{body}");
+        assert!(err.to_string().contains(&got.to_string()), "{err}");
     }
 }
 

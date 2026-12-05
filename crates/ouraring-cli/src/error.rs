@@ -47,11 +47,16 @@ impl fmt::Display for CliError {
             Self::Usage(message) | Self::Other(message) => f.write_str(message),
             // The library's own remedy talks about running the OAuth flow in
             // code; for the CLI that is one command.
-            Self::Oura(ouraring::Error::ReauthRequired { reason, .. }) => write!(
+            Self::Oura(ouraring::Error::ReauthRequired { message, .. }) => write!(
                 f,
-                "not logged in, or the Oura login has expired ({reason}); run `ouraring login`"
+                "not logged in, or the Oura login has expired ({message}); run `ouraring login`"
             ),
-            Self::Oura(error @ ouraring::Error::Unauthorized { .. }) => {
+            Self::Oura(
+                error @ ouraring::Error::Unauthorized {
+                    credentials: ouraring::CredentialKind::AccessToken,
+                    ..
+                },
+            ) => {
                 write!(f, "{error}; with this CLI, run `ouraring login`")
             }
             Self::Oura(error) => write!(f, "{error}"),
@@ -63,14 +68,14 @@ impl fmt::Display for CliError {
 mod tests {
     use super::*;
 
-    use ouraring::TokenSource as _;
     use ouraring::oauth::{App, MemoryTokenStore, RefreshingTokenSource};
+    use ouraring::{ClientSecret, TokenSource as _};
 
     /// `ouraring::Error` variants cannot be built outside the library, so get
     /// one the way the CLI does: from a call with nothing logged in.
     fn reauth_required() -> ouraring::Error {
         let source = RefreshingTokenSource::new(
-            App::new("id", "secret", "http://localhost/cb"),
+            App::new("id", ClientSecret::new("secret"), "http://localhost/cb"),
             MemoryTokenStore::new(),
         );
         tokio::runtime::Builder::new_current_thread()

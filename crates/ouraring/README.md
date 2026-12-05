@@ -68,6 +68,9 @@ the [`oauth` module](https://docs.rs/ouraring/latest/ouraring/oauth/).
 
 - A Tokio 1.x runtime with IO and time enabled. Requests made outside one panic.
 - Rust 1.89 or later (checked in CI). The MSRV may be raised in a minor release.
+- HTTPS comes from the default `rustls` feature. With `default-features = false`
+  and no TLS feature, only plain-`http` base URLs work; see "Features" in the
+  crate documentation.
 
 ## License
 

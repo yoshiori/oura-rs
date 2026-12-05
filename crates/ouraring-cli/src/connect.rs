@@ -1,7 +1,7 @@
 //! Builds the library's `App` and `Client` from the configuration.
 
-use ouraring::Client;
 use ouraring::oauth::{App, FileTokenStore, RefreshingTokenSource};
+use ouraring::{Client, ClientSecret};
 
 use crate::config::{API_BASE_URL, AUTHORIZE_URL, Config, Env, REVOKE_URL, TOKEN_URL};
 use crate::error::CliError;
@@ -18,7 +18,7 @@ pub fn app(config: &Config, env: &Env) -> Result<App, CliError> {
     let credentials = &config.credentials;
     let app = App::new(
         credentials.client_id()?,
-        credentials.client_secret()?,
+        ClientSecret::new(credentials.client_secret()?),
         credentials.redirect_uri.clone(),
     )
     .with_user_agent(USER_AGENT);
@@ -31,7 +31,7 @@ pub fn app(config: &Config, env: &Env) -> Result<App, CliError> {
         authorize.unwrap_or(DEFAULT_AUTHORIZE_URL),
         token.unwrap_or(DEFAULT_TOKEN_URL),
         revoke.unwrap_or(DEFAULT_REVOKE_URL),
-    ))
+    )?)
 }
 
 /// A client for the user's data, refreshing the stored tokens as needed.

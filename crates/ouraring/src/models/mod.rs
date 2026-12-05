@@ -2,18 +2,27 @@
 //!
 //! Every struct keeps fields this crate does not know in
 //! [`extra()`](DailySleep::extra), and every string enum keeps values it does
-//! not know in an `Unknown(String)` variant, so new fields and values from
-//! Oura never break parsing and survive re-serialization.
+//! not know in an `Unknown(`[`UnknownValue`](crate::UnknownValue)`)` variant,
+//! so new fields and values from Oura never break parsing and survive
+//! re-serialization.
 //!
 //! What does not round-trip exactly through `Deserialize` then `Serialize`:
 //! an absent optional field is written back as `null`, and date-time strings
 //! are written in a normalized but equivalent form (for example
 //! `2026-11-01T00:00:00.000Z` becomes `2026-11-01T00:00:00Z`).
+//!
+//! # Serialized form
+//!
+//! `Serialize` writes every field the struct declares, a `None` as `null`
+//! (fields are never skipped), followed by the unknown fields kept in
+//! `extra`. This is frozen: a 1.x release will not start omitting `null`
+//! fields, so consumers of the serialized JSON can rely on every declared
+//! key being present.
 
-/// Generates a string enum: the listed variants, an `Unknown(String)` variant
-/// for values this crate does not know, `as_str`, `Display`, `FromStr`
-/// (infallible), `From<&str>`, and `Serialize`/`Deserialize` through the
-/// string, so unknown values round-trip unchanged.
+/// Generates a string enum: the listed variants, an `Unknown(UnknownValue)`
+/// variant for values this crate does not know, `as_str`, `Display`,
+/// `FromStr` (infallible), `From<&str>`, and `Serialize`/`Deserialize` through
+/// the string, so unknown values round-trip unchanged.
 macro_rules! string_enum {
     (
         $(#[$meta:meta])*
@@ -25,6 +34,11 @@ macro_rules! string_enum {
         }
     ) => {
         $(#[$meta])*
+        ///
+        /// Values this version of the crate does not know parse to `Unknown`.
+        /// A value that is `Unknown` today may become a named variant in a
+        /// minor release, so to stay compatible across releases compare
+        /// [`as_str`](Self::as_str) rather than the value inside `Unknown`.
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         #[non_exhaustive]
         pub enum $name {
@@ -34,8 +48,8 @@ macro_rules! string_enum {
             )*
             /// A value this version of the crate does not know, kept verbatim.
             ///
-            /// Never holds one of the known values when produced by parsing.
-            Unknown(String),
+            /// Only parsing produces it, and never for one of the known values.
+            Unknown($crate::UnknownValue),
         }
 
         impl $name {
@@ -43,16 +57,21 @@ macro_rules! string_enum {
             pub fn as_str(&self) -> &str {
                 match self {
                     $(Self::$variant => $value,)*
-                    Self::Unknown(value) => value,
+                    Self::Unknown(value) => value.as_str(),
                 }
             }
+
+            /// Every known value, for tests of the parsing invariant.
+            #[cfg(test)]
+            #[allow(dead_code)]
+            pub(crate) const KNOWN: &'static [&'static str] = &[$($value),*];
         }
 
         impl ::std::convert::From<&str> for $name {
             fn from(value: &str) -> Self {
                 match value {
                     $($value => Self::$variant,)*
-                    other => Self::Unknown(other.to_owned()),
+                    other => Self::Unknown($crate::UnknownValue::new(other)),
                 }
             }
         }
@@ -211,10 +230,84 @@ mod tests {
     #[test]
     fn string_enum_keeps_unknown_values() {
         let parsed: HeartRateSource = serde_json::from_str("\"meditation\"").unwrap();
-        assert_eq!(parsed, HeartRateSource::Unknown("meditation".into()));
+        let HeartRateSource::Unknown(value) = &parsed else {
+            panic!("{parsed:?} is not Unknown");
+        };
+        assert_eq!(value.as_str(), "meditation");
+        assert_eq!(value.to_string(), "meditation");
+        assert_eq!(AsRef::<str>::as_ref(value), "meditation");
         assert_eq!(parsed.as_str(), "meditation");
         assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"meditation\"");
         assert_eq!("meditation".parse::<HeartRateSource>().unwrap(), parsed);
+        assert_eq!(HeartRateSource::from("meditation"), parsed);
+    }
+
+    /// Every way of parsing a known value gives its named variant, never
+    /// `Unknown`: `Unknown` cannot be built by hand, so this is what keeps
+    /// `X::Unknown(..) != X::Known` from ever hiding equal values.
+    fn assert_known_values_never_unknown<E>(known: &[&str])
+    where
+        E: for<'a> From<&'a str>
+            + std::str::FromStr
+            + serde::de::DeserializeOwned
+            + std::fmt::Debug
+            + PartialEq,
+        <E as std::str::FromStr>::Err: std::fmt::Debug,
+    {
+        assert!(!known.is_empty());
+        for value in known {
+            let parsed = E::from(*value);
+            let debug = format!("{parsed:?}");
+            assert!(!debug.starts_with("Unknown"), "{value:?} parsed to {debug}");
+            assert_eq!(value.parse::<E>().unwrap(), parsed);
+            assert_eq!(
+                serde_json::from_value::<E>(serde_json::Value::from(*value)).unwrap(),
+                parsed
+            );
+        }
+    }
+
+    #[test]
+    fn known_values_never_parse_to_unknown() {
+        use crate::webhook::{DataType, Operation};
+        assert_known_values_never_unknown::<ResilienceLevel>(ResilienceLevel::KNOWN);
+        assert_known_values_never_unknown::<DailyStressSummary>(DailyStressSummary::KNOWN);
+        assert_known_values_never_unknown::<HeartRateSource>(HeartRateSource::KNOWN);
+        assert_known_values_never_unknown::<RingColor>(RingColor::KNOWN);
+        assert_known_values_never_unknown::<RingDesign>(RingDesign::KNOWN);
+        assert_known_values_never_unknown::<RingHardwareType>(RingHardwareType::KNOWN);
+        assert_known_values_never_unknown::<SessionType>(SessionType::KNOWN);
+        assert_known_values_never_unknown::<SessionMood>(SessionMood::KNOWN);
+        assert_known_values_never_unknown::<SleepAlgorithmVersion>(SleepAlgorithmVersion::KNOWN);
+        assert_known_values_never_unknown::<SleepAnalysisReason>(SleepAnalysisReason::KNOWN);
+        assert_known_values_never_unknown::<SleepType>(SleepType::KNOWN);
+        assert_known_values_never_unknown::<SleepTimeRecommendation>(
+            SleepTimeRecommendation::KNOWN,
+        );
+        assert_known_values_never_unknown::<SleepTimeStatus>(SleepTimeStatus::KNOWN);
+        assert_known_values_never_unknown::<WorkoutIntensity>(WorkoutIntensity::KNOWN);
+        assert_known_values_never_unknown::<WorkoutSource>(WorkoutSource::KNOWN);
+        assert_known_values_never_unknown::<Operation>(Operation::KNOWN);
+        assert_known_values_never_unknown::<DataType>(DataType::KNOWN);
+        assert_known_values_never_unknown::<crate::OAuthErrorCode>(crate::OAuthErrorCode::KNOWN);
+    }
+
+    #[test]
+    fn absent_optional_fields_serialize_as_null_before_extra_fields() {
+        let parsed: DailySleep = serde_json::from_str(
+            r#"{"id":"s1","contributors":{"timing":90},"day":"2026-11-01",
+                "timestamp":"2026-11-01T00:00:00+09:00","new_field":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap(),
+            concat!(
+                r#"{"id":"s1","contributors":{"deep_sleep":null,"efficiency":null,"#,
+                r#""latency":null,"rem_sleep":null,"restfulness":null,"timing":90,"#,
+                r#""total_sleep":null},"day":"2026-11-01","score":null,"#,
+                r#""timestamp":"2026-11-01T00:00:00+09:00","new_field":1}"#
+            )
+        );
     }
 
     #[test]
