@@ -128,13 +128,15 @@ pub fn stored_days(dir: &Path) -> Result<Option<Vec<Date>>, CliError> {
 }
 
 /// `2026-11-01.jsonl` -> 2026-11-01. Anything else is not a day file.
+///
+/// jiff also parses `20261101`, `+002026-11-01` and `2026-11-01T00` as dates;
+/// of what it accepts, only `YYYY-MM-DD` is 10 characters long.
 fn day_of_file_name(name: &str) -> Option<Date> {
     let stem = name.strip_suffix(DATA_SUFFIX)?;
     if stem.len() != 10 {
         return None;
     }
-    let day: Date = stem.parse().ok()?;
-    (day.to_string() == stem).then_some(day)
+    stem.parse().ok()
 }
 
 /// The file's text, or `None` if it does not exist.
@@ -237,6 +239,10 @@ mod tests {
             "x2026-11-01.jsonl",
             "+02026-11-01.jsonl",
             "2026-11-01",
+            // Dates jiff parses, in other spellings.
+            "20261101.jsonl",
+            "+002026-11-01.jsonl",
+            "2026-11-01T00.jsonl",
         ] {
             assert_eq!(day_of_file_name(name), None, "{name}");
         }

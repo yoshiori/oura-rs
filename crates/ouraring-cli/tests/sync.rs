@@ -132,6 +132,21 @@ fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
     }
 }
 
+/// The file's inode, which changes when a file is replaced by a rename (on
+/// other platforms a constant, and the assertions on it pass trivially).
+fn inode(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(path).unwrap().ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0
+    }
+}
+
 fn ok(data: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({"data": data, "next_token": null}))
 }
@@ -274,6 +289,12 @@ async fn a_second_run_requests_only_the_overlap_and_changes_nothing() {
         .sync(&["--since", "2026-11-01", "--endpoints", THREE])
         .assert_success();
     let before = setup.snapshot();
+    let unchanged = [
+        "daily_sleep.jsonl",
+        "heartrate/2026-12-02.jsonl",
+        "ring_configuration.jsonl",
+    ];
+    let inodes_before: Vec<u64> = unchanged.iter().map(|f| inode(&setup.file(f))).collect();
     setup.server.reset().await;
     mount_three(&setup).await;
 
@@ -281,6 +302,10 @@ async fn a_second_run_requests_only_the_overlap_and_changes_nothing() {
 
     output.assert_success();
     assert_eq!(setup.snapshot(), before);
+    // Not even rewritten with the same bytes: a rewrite is a rename, which
+    // gives the path a new inode.
+    let inodes_after: Vec<u64> = unchanged.iter().map(|f| inode(&setup.file(f))).collect();
+    assert_eq!(inodes_after, inodes_before, "{unchanged:?}");
     assert!(
         output
             .stderr
@@ -768,6 +793,44 @@ async fn without_a_login_the_run_stops_at_the_first_endpoint() {
     );
     assert_eq!(output.stderr.matches("failed:").count(), 1, "{output:#?}");
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_rejected_login_stops_the_run() {
+    let setup = Setup::new().await;
+    // The refresh yields the same access token, so the library gives up with
+    // `Error::Unauthorized` instead of retrying.
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": STORED_ACCESS,
+            "refresh_token": STORED_REFRESH,
+            "expires_in": 86400,
+            "token_type": "bearer",
+        })))
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/daily_activity")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"detail": "invalid token"})))
+        .mount(&setup.server)
+        .await;
+    setup.mount_empty_fallback().await;
+
+    let output = setup.sync(&["--since", "2026-12-01"]);
+
+    output.assert_failure(1, "stopped after daily_activity failed");
+    assert!(
+        output.stderr.contains("run `ouraring login`"),
+        "{output:#?}"
+    );
+    assert_eq!(output.stderr.matches("failed:").count(), 1, "{output:#?}");
+    for endpoint in &SYNCED[1..] {
+        assert!(
+            setup.requests_to(endpoint).await.is_empty(),
+            "{endpoint} was requested"
+        );
+    }
 }
 
 #[tokio::test]
