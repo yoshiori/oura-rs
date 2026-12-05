@@ -2,9 +2,38 @@
 //!
 //! Run with `cargo test -p ouraring --test sandbox_live -- --ignored`.
 
+mod common;
+mod typed_calls;
+
 use jiff::Timestamp;
 use jiff::civil::date;
-use ouraring::Client;
+use ouraring::{Client, ENDPOINTS, Error};
+
+use typed_calls::call_typed_method;
+
+/// Lists every endpoint of `ENDPOINTS` through its typed method. The sandbox
+/// has no `personal_info`, so that one must be refused without a request.
+#[tokio::test]
+#[ignore = "network: Oura sandbox"]
+async fn every_endpoint_lists_and_decodes() {
+    let client = Client::sandbox();
+    let mut failures = Vec::new();
+    for endpoint in ENDPOINTS {
+        let result = call_typed_method(&client, endpoint.name).await;
+        match (endpoint.name, result) {
+            ("personal_info", Err(Error::InvalidArgument { .. })) => {}
+            ("personal_info", other) => {
+                failures.push(format!(
+                    "personal_info: expected InvalidArgument, got {other:?}"
+                ));
+            }
+            (name, Ok(0)) => failures.push(format!("{name}: the sandbox returned no items")),
+            (_, Ok(_)) => {}
+            (name, Err(e)) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
+}
 
 #[tokio::test]
 #[ignore = "network: Oura sandbox"]

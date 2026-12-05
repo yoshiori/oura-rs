@@ -1,5 +1,7 @@
 //! Request pipeline tests against a local mock server (no network).
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -11,6 +13,8 @@ use ouraring::{AccessToken, Client, Error, RetryPolicy, TokenSource};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+use common::within_test_timeout;
 
 const SLEEP_PATH: &str = "/v2/usercollection/daily_sleep";
 const HEARTRATE_PATH: &str = "/v2/usercollection/heartrate";
@@ -58,14 +62,6 @@ fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
 
 fn header<'a>(request: &'a Request, name: &str) -> &'a str {
     request.headers.get(name).unwrap().to_str().unwrap()
-}
-
-/// Paging bugs tend to loop forever; fail the test instead of hanging.
-async fn within_test_timeout<T>(future: impl std::future::Future<Output = T>) -> T {
-    const PAGING_TEST_TIMEOUT: Duration = Duration::from_secs(5);
-    tokio::time::timeout(PAGING_TEST_TIMEOUT, future)
-        .await
-        .expect("paging did not finish in time; is it looping?")
 }
 
 async fn requests(server: &MockServer) -> Vec<Request> {
