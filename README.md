@@ -16,10 +16,50 @@ Work in progress, not yet published on crates.io.
 | [`ouraring`](crates/ouraring) | library | Typed async client for the Oura Ring API v2 |
 | [`ouraring-cli`](crates/ouraring-cli) | binary (`ouraring`) | Command-line client for the Oura Ring API v2 |
 
-## Planned usage
+## Command-line tool
 
-Not published yet; the API may still change before 1.0. Only `daily_sleep`,
-`heartrate` and untyped `raw` access exist so far.
+```sh
+cargo install ouraring-cli
+ouraring --sandbox list daily_sleep   # Oura's fake-data sandbox, no account needed
+```
+
+For your own data:
+
+1. Register an application at <https://cloud.ouraring.com/oauth/applications>
+   with the redirect URI `http://localhost:8765/callback` (or another
+   `http://localhost:<port>/<path>` URI; it must match exactly).
+2. Write its credentials to `~/.config/ouraring/client.env` (or
+   `$XDG_CONFIG_HOME/ouraring/client.env`) and `chmod 600` it. Environment
+   variables of the same names take precedence.
+
+   ```sh
+   OURA_CLIENT_ID=your-client-id
+   OURA_CLIENT_SECRET=your-client-secret
+   # Only if you registered a different redirect URI:
+   OURA_REDIRECT_URI=http://localhost:8765/callback
+   ```
+3. Log in once; the tokens go to `~/.config/ouraring/tokens.json` (mode 0600)
+   and are refreshed automatically.
+
+```sh
+ouraring login                  # browser login, redirect received on 127.0.0.1:8765
+ouraring login --manual         # paste the redirect instead (containers, SSH)
+ouraring list daily_sleep --since 2026-11-01 --until 2026-11-07
+ouraring list heartrate --since 2026-11-01            # whole local days, 30-day windows
+ouraring get daily_sleep 8f9a5221-639e-4a85-81cb-4065ef23f979
+ouraring raw /v2/usercollection/daily_sleep start_date=2026-11-01
+ouraring logout                 # revoke at Oura and delete tokens.json
+```
+
+Output contract: `list` prints JSON Lines on stdout (one compact JSON document
+per line, with every field Oura sent); `get` and `raw` print one JSON document.
+Everything else goes to stderr. Exit status is 0 on success, 1 on failure and
+2 on invalid arguments. See [`crates/ouraring-cli`](crates/ouraring-cli) and
+`ouraring --help` for every option.
+
+## Library usage
+
+Not published yet; the API may still change before 1.0.
 
 ```rust,ignore
 use jiff::civil::date;

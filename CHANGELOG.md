@@ -64,6 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
 - `ouraring`: `DateTimeRange::windows`, the 30-day windows `Series::list`
   requests, so that a series can be listed through `Raw::list` as well.
+- `ouraring-cli`: the `ouraring` command.
+  - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or
+    pasted with `--manual`); `--scopes`, `--port`, `--timeout`.
+  - `logout`: revokes the login and deletes the stored tokens, even when Oura
+    cannot be reached.
+  - `list <endpoint> [--since DATE] [--until DATE]`: JSON Lines with every field
+    Oura sent; time series cover whole local days in 30-day windows.
+  - `get <endpoint> <id>` and `raw <path> [key=value ...]`: one JSON document.
+  - `--sandbox` for Oura's fake-data sandbox.
+  - Credentials from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` / `OURA_REDIRECT_URI`
+    or `~/.config/ouraring/client.env`; tokens in `tokens.json` beside it.
 
 ### Changed
 

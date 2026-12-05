@@ -16,6 +16,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all --check
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo package --list -p ouraring --allow-dirty  # check what ships to crates.io
+cargo package -p ouraring -p ouraring-cli --allow-dirty  # together: the CLI needs the unpublished lib
+cargo run -p ouraring-cli -- --sandbox list daily_sleep  # try the CLI against the sandbox
 ```
 
 MSRV is 1.89 (checked in CI); develop on stable. There is no `rust-toolchain.toml`.
@@ -189,6 +191,49 @@ where each came from. Record sandbox responses with
 `curl -A "ouraring-dev/0.1" -H "Authorization: Bearer sandbox" "https://api.ouraring.com/v2/sandbox/usercollection/<path>"`.
 The sandbox needs any non-empty bearer token, never paginates, has no
 `personal_info`, and (as of 2026-12-05) answers 500 to every get-by-ID.
+
+## CLI architecture (`crates/ouraring-cli/src/`)
+
+`main.rs` only gathers the outside world (arguments, environment snapshot,
+today and the system time zone, whether stdout is a terminal, the standard
+streams) into `run::Context` / `run::Io` and maps the result to an exit code.
+Everything else takes those as arguments, so it is testable without the clock
+or the real home directory.
+
+- `cli.rs`: clap definitions. The help texts are user documentation; a test
+  checks that `list --help` names every `ENDPOINTS` entry.
+- `run.rs`: dispatches a command: plan first (usage errors before any I/O),
+  then load the configuration and build the client.
+- `config.rs`: `Env` snapshot, config directory (`$XDG_CONFIG_HOME/ouraring`,
+  else `~/.config/ouraring`), the `client.env` parser, credential resolution
+  (environment wins), the permission warning. Only `load` touches the disk.
+  The `OURARING_*` URL overrides and `OURARING_NO_BROWSER` exist for the
+  integration tests and are read from the environment only.
+- `plan.rs`: pure planners. `list` goes through `Raw::list` so unknown fields
+  survive: collections send the days verbatim, series turn them into whole days
+  in the local time zone split by `DateTimeRange::windows`, listings take no
+  range, `personal_info` is one object. Also the `get` ID allow-list and the
+  `raw` `/v2/` check.
+- `connect.rs`: builds `App` (with endpoint overrides) and `Client`
+  (`RefreshingTokenSource` over `FileTokenStore`, or the sandbox).
+- `login.rs`: `login` (loopback listener or `--manual` paste; `parse_redirect`
+  checks `state`, then exchange and save) and `logout` (revoke, then delete
+  `tokens.json` and its `.lock` whatever the revoke did; `invalid_token` counts
+  as revoked).
+- `callback.rs`: the redirect listener: a hand-written request-line parser
+  (bounded to 8 KiB, 10 s per connection), 404 for other paths, overall timeout.
+- `data.rs` / `output.rs`: print JSON Lines (flushed per page) or one document;
+  a closed pipe (`BrokenPipe`) ends output quietly with exit 0.
+- `error.rs`: `CliError`: `Usage` exits 2 (like clap), everything else 1;
+  `ReauthRequired` / `Unauthorized` point to `ouraring login`.
+
+Output contract: data only on stdout, everything else on stderr as
+`ouraring: <message>`. Never print tokens, the client secret or the PKCE
+verifier; the integration tests assert this on every run.
+
+`tests/cli.rs` runs the built binary (`CARGO_BIN_EXE_ouraring`) with a cleared
+environment, `XDG_CONFIG_HOME` / `HOME` in a tempdir and every URL pointed at
+wiremock; `tests/common` bounds every run with a timeout.
 
 ## Conventions
 
