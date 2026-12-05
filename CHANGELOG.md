@@ -75,6 +75,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--sandbox` for Oura's fake-data sandbox.
   - Credentials from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` / `OURA_REDIRECT_URI`
     or `~/.config/ouraring/client.env`; tokens in `tokens.json` beside it.
+- `ouraring-cli`: `sync --out DIR [--since DATE] [--endpoints ...] [--full] [--quiet]`,
+  an incremental local copy as JSON Lines for other tools to read.
+  - One file per daily collection and for `ring_configuration` (one line per
+    `id`, sorted by day then `id`), one file per UTC day for `heartrate` and
+    `ring_battery_level`; directories 0700, files 0600.
+  - Later runs refetch the last 7 days (series: 2) and merge; `--since` backfills,
+    `--full` refetches from `--since`.
+  - Atomic file replacement, an exclusive run lock, per-endpoint failures that
+    leave the endpoint's files untouched, and a stop on the rate limit.
+  - `personal_info` is never synced.
+  - `OURARING_NOW` testing override for the current time.
 
 ### Changed
 

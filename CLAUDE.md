@@ -207,8 +207,9 @@ or the real home directory.
 - `config.rs`: `Env` snapshot, config directory (`$XDG_CONFIG_HOME/ouraring`,
   else `~/.config/ouraring`), the `client.env` parser, credential resolution
   (environment wins), the permission warning. Only `load` touches the disk.
-  The `OURARING_*` URL overrides and `OURARING_NO_BROWSER` exist for the
-  integration tests and are read from the environment only.
+  The `OURARING_*` URL overrides, `OURARING_NO_BROWSER` and `OURARING_NOW`
+  (pins the clock) exist for the integration tests and are read from the
+  environment only.
 - `plan.rs`: pure planners. `list` goes through `Raw::list` so unknown fields
   survive: collections send the days verbatim, series turn them into whole days
   in the local time zone split by `DateTimeRange::windows`, listings take no
@@ -226,6 +227,29 @@ or the real home directory.
   a closed pipe (`BrokenPipe`) ends output quietly with exit 0.
 - `error.rs`: `CliError`: `Usage` exits 2 (like clap), everything else 1;
   `ReauthRequired` / `Unauthorized` point to `ouraring login`.
+- `sync/`: `ouraring sync --out DIR`.
+  - `plan.rs` (pure): `select` turns names into `Target`s whose `SyncKind` has
+    no variant for `EndpointKind::Single`, so `personal_info` cannot be synced
+    (naming it is a usage error). `plan` turns the stored state (`Missing`,
+    `Empty` = synced without data, `Newest(day)`) into the requests:
+    `COLLECTION_OVERLAP_DAYS` (7) / `SERIES_OVERLAP_DAYS` (2) before the newest
+    day, `--since` only earlier, `--full` from `--since`, always through
+    tomorrow (series in UTC days, split by `DateTimeRange::windows`). Also the
+    day field per collection (`start_day` for `enhanced_tag` /
+    `rest_mode_period`) and the heart-rate key (`timestamp` + `source`).
+  - `merge.rs` (pure): strict parsing of stored files (a bad line or repeated
+    key is an error with its line number, never dropped); documents merge by
+    `id`, sorted by (day, id) with undated first; samples bucket by UTC date,
+    and inside the fetched window the response replaces what is stored while
+    the rest of the day is kept. Stored lines stay byte for byte.
+  - `store.rs`: the directory: 0700/0600, the `try_lock` on
+    `.ouraring-sync.lock`, leftover `.<name>.<pid>.tmp` cleanup, atomic
+    write (temp, fsync, rename, fsync dir), day-file names read without
+    opening the files.
+  - `mod.rs`: the run: state and plan first (usage errors before any request),
+    then one endpoint at a time; a failure is reported and the next endpoint
+    runs, except `RateLimited` / `ReauthRequired` / `Unauthorized`, which stop
+    the run. Series are fetched and written one 30-day window at a time.
 
 Output contract: data only on stdout, everything else on stderr as
 `ouraring: <message>`. Never print tokens, the client secret or the PKCE
@@ -233,7 +257,9 @@ verifier; the integration tests assert this on every run.
 
 `tests/cli.rs` runs the built binary (`CARGO_BIN_EXE_ouraring`) with a cleared
 environment, `XDG_CONFIG_HOME` / `HOME` in a tempdir and every URL pointed at
-wiremock; `tests/common` bounds every run with a timeout.
+wiremock; `tests/common` bounds every run with a timeout. `tests/sync.rs` does
+the same for `sync` with `OURARING_NOW` and `TZ=UTC`, and asserts the query
+parameters each run sent.
 
 ## Conventions
 

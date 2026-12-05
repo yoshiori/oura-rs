@@ -18,7 +18,8 @@ Configuration:
   (mode 0600); other commands refresh them as needed.
 
 Output:
-  Data goes to stdout as JSON; messages and errors go to stderr.
+  Data goes to stdout as JSON (sync writes files instead); messages and
+  errors go to stderr.
 
 Exit status:
   0 on success, 1 on failure, 2 on invalid arguments.";
@@ -182,7 +183,8 @@ Files (directories 0700, files 0600):
                                   and rest_mode_period) then id;
                                   ring_configuration by id
   <DIR>/heartrate/YYYY-MM-DD.jsonl  time series, one file per UTC day,
-  <DIR>/ring_battery_level/...      sorted by timestamp
+  <DIR>/ring_battery_level/...      one line per timestamp (heartrate: per
+                                    timestamp and source), sorted by them
   File names use Oura's spelling (vO2_max.jsonl). Each line is the document
   as Oura sent it, as compact JSON, unknown fields included.
 
