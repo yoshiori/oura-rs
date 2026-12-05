@@ -324,6 +324,53 @@ async fn unknown_enum_values_are_printed_only_when_they_look_like_tokens() {
 }
 
 #[tokio::test]
+async fn collections_are_listed_in_chunks_sharing_a_day_and_deduplicated_by_id() {
+    let setup = Setup::new().await;
+    // Every chunk answers with the same two documents.
+    serve_clean(&setup).await;
+
+    let output = setup.verify_with(&[
+        "--since",
+        "2026-01-01",
+        "--until",
+        "2026-07-01",
+        "--endpoints",
+        "daily_sleep",
+    ]);
+
+    output.assert_success();
+    assert_line(
+        &output,
+        "- daily_sleep: 2 documents in 3 requests, all decode, no unknown fields, no unknown \
+         enum values",
+    );
+    let ranges: Vec<(String, String)> = setup
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == format!("{PREFIX}/daily_sleep"))
+        .take(3)
+        .map(|r| {
+            let query: std::collections::HashMap<_, _> = r.url.query_pairs().collect();
+            (
+                query["start_date"].to_string(),
+                query["end_date"].to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            ("2026-01-01".to_owned(), "2026-04-01".to_owned()),
+            ("2026-04-01".to_owned(), "2026-06-30".to_owned()),
+            ("2026-06-30".to_owned(), "2026-07-01".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn pagination_is_detected() {
     let setup = Setup::new().await;
     Mock::given(method("GET"))
