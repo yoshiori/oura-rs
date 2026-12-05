@@ -51,7 +51,8 @@ until its first release.
   `anyhow`'s `{:#}` does). `Transport`, `TokenSource` and `TokenStore` name the
   wrapped error's message in `Display`, and `source()` now continues with that
   error's own source instead of returning it; `Decode`'s `Display` names only
-  the JSON path, and the serde message moved to `source()` alone. `Display`
+  the JSON path, and the serde message, which can quote the response value
+  that failed (health data), moved to `source()` alone. `Display`
   texts are documented as not part of the stable API. Migration: to inspect
   the wrapped error itself, match the variant's `source` field instead of
   calling `source()`; print the chain (`{:#}` in `anyhow`) to see the serde
