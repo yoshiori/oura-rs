@@ -16,6 +16,7 @@ use crate::error::CliError;
 use crate::login::{self, LoginOptions};
 use crate::plan::{self, Days};
 use crate::sync;
+use crate::verify;
 
 /// What the commands need from the outside world, captured once in `main`.
 #[derive(Debug, Clone)]
@@ -104,6 +105,36 @@ pub async fn run(cli: Cli, ctx: &Context, io: Io<'_>) -> Result<(), CliError> {
             let planned = sync::prepare(&out, &targets, options, today)?;
             let client = client(cli.sandbox, &ctx.env, stderr)?;
             sync::run(&client, &out, planned, cli.sandbox, quiet, stderr).await
+        }
+        Command::Verify {
+            since,
+            until,
+            endpoints,
+            report,
+        } => {
+            let until = until.unwrap_or(ctx.today);
+            if since > until {
+                return Err(CliError::usage(format!(
+                    "--since {since} is after --until {until}; pass a start day on or before \
+                     the end day"
+                )));
+            }
+            let options = verify::Options {
+                since,
+                until,
+                endpoints: verify::select(&endpoints)?,
+                sandbox: cli.sandbox,
+            };
+            let client = client(cli.sandbox, &ctx.env, stderr)?;
+            verify::run(
+                &client,
+                &options,
+                &ctx.tz,
+                report.as_deref(),
+                stdout,
+                stderr,
+            )
+            .await
         }
     }
 }

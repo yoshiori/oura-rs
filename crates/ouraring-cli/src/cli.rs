@@ -173,6 +173,34 @@ pub enum Command {
         #[arg(long, short)]
         quiet: bool,
     },
+
+    /// Check the typed models against real responses (maintainer tool)
+    ///
+    /// Fetches every endpoint over the range, decodes each document into
+    /// its model and prints a Markdown report of where they disagree:
+    /// decode failures, unknown fields, unknown enum values, how often each
+    /// field is set, and probes of the API's behaviour. The report holds no
+    /// response value (only paths, JSON types, counts, and unknown enum
+    /// values that look like tokens), so it can be shared. Exits with 0 only
+    /// if every document fits its model.
+    #[command(hide = true)]
+    Verify {
+        /// First day, YYYY-MM-DD (the account's first day, to check all of it)
+        #[arg(long, value_name = "DATE", value_parser = parse_date)]
+        since: Date,
+
+        /// Last day, included, YYYY-MM-DD [default: today]
+        #[arg(long, value_name = "DATE", value_parser = parse_date)]
+        until: Option<Date>,
+
+        /// Check only these endpoints, comma-separated [default: all]
+        #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+        endpoints: Vec<String>,
+
+        /// Also write the report as JSON to this file (mode 0600)
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
+    },
 }
 
 const SYNC_AFTER_HELP: &str = "\
@@ -305,6 +333,37 @@ mod tests {
     #[test]
     fn sync_help_names_personal_info_as_never_synced() {
         assert!(SYNC_AFTER_HELP.contains("personal_info, which is never synced"));
+    }
+
+    #[test]
+    fn verify_is_hidden_and_requires_since() {
+        let help = Cli::command().render_help().to_string();
+        assert!(!help.contains("verify"), "{help}");
+        assert!(Cli::try_parse_from(["ouraring", "verify"]).is_err());
+        let cli = Cli::try_parse_from([
+            "ouraring",
+            "verify",
+            "--since",
+            "2023-01-01",
+            "--endpoints",
+            "heartrate,tag",
+            "--report",
+            "r.json",
+        ])
+        .unwrap();
+        let Command::Verify {
+            since,
+            until,
+            endpoints,
+            report,
+        } = cli.command
+        else {
+            panic!("not verify");
+        };
+        assert_eq!(since, date(2023, 1, 1));
+        assert_eq!(until, None);
+        assert_eq!(endpoints, ["heartrate", "tag"]);
+        assert_eq!(report, Some(PathBuf::from("r.json")));
     }
 
     #[test]

@@ -170,7 +170,7 @@ pub fn plan_list(
     }
 }
 
-fn start_of_day(day: Date, tz: &TimeZone) -> Result<Timestamp, CliError> {
+pub fn start_of_day(day: Date, tz: &TimeZone) -> Result<Timestamp, CliError> {
     day.to_zoned_datetime(tz.clone())
         .map(|zoned| zoned.timestamp())
         .map_err(|e| CliError::usage(format!("cannot place the day {day} in time ({e})")))
