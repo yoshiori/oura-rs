@@ -107,6 +107,9 @@ macro_rules! impl_extra {
     };
 }
 
+// Path-based access for models defined outside this module (`webhook`).
+pub(crate) use {impl_extra, string_enum};
+
 /// Implements [`Document`](crate::Document) for a model.
 macro_rules! document {
     ($name:ident, $path:literal) => {

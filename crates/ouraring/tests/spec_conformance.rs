@@ -15,9 +15,13 @@
 //! must give an equal value. A required non-null property must be required
 //! in Rust too, unless listed in [`LOOSER_THAN_SPEC`].
 //!
-//! Every schema is either mapped in [`models`] or listed in [`IGNORED`] with
-//! a reason, so a spec bump that adds a schema, a property or an enum value
-//! fails here, naming it.
+//! Request bodies, which are serialize-only, are mapped in [`requests`]:
+//! built from the same instances, they must serialize back to them exactly.
+//!
+//! Every schema is either mapped in [`models`] or [`requests`], or listed in
+//! [`IGNORED`] with a reason, so a spec bump that adds a schema, a property
+//! or an enum value fails here, naming it. The `/v2/usercollection` and
+//! `/v2/webhook` paths are compared with what the crate implements as well.
 
 mod model_walk;
 
@@ -25,6 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ouraring::models::*;
+use ouraring::webhook::{
+    Admin, CreateSubscription, DataType, Operation, Subscription, UpdateSubscription,
+};
 use ouraring::{ENDPOINTS, EndpointKind};
 use serde_json::{Map, Value, json};
 
@@ -69,6 +76,7 @@ enum Mode {
 const DATE: &str = "2026-11-01";
 const LOCAL_DATE_TIME: &str = "2026-11-01T01:02:03.456+02:00";
 const UTC_DATE_TIME: &str = "2026-11-01T01:02:03.456Z";
+const UUID: &str = "5d3fe17b-f880-4d93-b9b6-afbfb76c1e78";
 
 /// String schemas that the spec references by name and whose content is a
 /// date or a date-time. Their names are also in [`IGNORED`].
@@ -151,6 +159,7 @@ impl Synth<'_> {
                 None => json!("text"),
                 Some("date") => json!(DATE),
                 Some("date-time") => json!(UTC_DATE_TIME),
+                Some("uuid4") => json!(UUID),
                 Some(other) => panic!("unsupported string format {other:?} in {schema}"),
             },
             Some("integer") => json!(7),
@@ -341,6 +350,9 @@ fn models() -> Vec<(&'static str, Check)> {
         ("PublicWorkout", check::<Workout>),
         ("PublicWorkoutIntensity", check::<WorkoutIntensity>),
         ("PublicWorkoutSource", check::<WorkoutSource>),
+        ("WebhookSubscriptionModel", check::<Subscription>),
+        ("WebhookOperation", check::<Operation>),
+        ("ExtApiV2DataType", check::<DataType>),
     ]
 }
 
@@ -448,27 +460,60 @@ const IGNORED: &[(&str, &str)] = &[
         "ValidationError",
         "HTTP 422 body, handled by `Error::Validation`",
     ),
-    (
-        "WebhookSubscriptionModel",
-        "webhooks are not implemented yet (milestone M4)",
-    ),
-    (
-        "CreateWebhookSubscriptionRequest",
-        "webhooks are not implemented yet (milestone M4)",
-    ),
-    (
-        "UpdateWebhookSubscriptionRequest",
-        "webhooks are not implemented yet (milestone M4)",
-    ),
-    (
-        "WebhookOperation",
-        "webhooks are not implemented yet (milestone M4)",
-    ),
-    (
-        "ExtApiV2DataType",
-        "webhooks are not implemented yet (milestone M4)",
-    ),
 ];
+
+/// Request bodies are serialize-only, so instead of a round trip, each
+/// mapping builds the Rust request from a synthesized instance (through its
+/// public constructor and `with_*` methods) and returns its serialization,
+/// which must equal the instance. A property the spec adds, or one whose
+/// requiredness changes, then shows up as a difference.
+type Build = fn(instance: &Value) -> Value;
+
+/// Request schema name -> builder.
+fn requests() -> Vec<(&'static str, Build)> {
+    vec![
+        (
+            "CreateWebhookSubscriptionRequest",
+            build_create_subscription,
+        ),
+        (
+            "UpdateWebhookSubscriptionRequest",
+            build_update_subscription,
+        ),
+    ]
+}
+
+fn string_at<'a>(instance: &'a Value, key: &str) -> Option<&'a str> {
+    instance.get(key).and_then(Value::as_str)
+}
+
+fn required_string<'a>(instance: &'a Value, key: &str) -> &'a str {
+    string_at(instance, key).unwrap_or_else(|| panic!("no string {key:?} in {instance}"))
+}
+
+fn build_create_subscription(instance: &Value) -> Value {
+    let request = CreateSubscription::new(
+        required_string(instance, "callback_url"),
+        required_string(instance, "verification_token"),
+        Operation::from(required_string(instance, "event_type")),
+        DataType::from(required_string(instance, "data_type")),
+    );
+    serde_json::to_value(request).unwrap()
+}
+
+fn build_update_subscription(instance: &Value) -> Value {
+    let mut request = UpdateSubscription::new(required_string(instance, "verification_token"));
+    if let Some(url) = string_at(instance, "callback_url") {
+        request = request.with_callback_url(url);
+    }
+    if let Some(event_type) = string_at(instance, "event_type") {
+        request = request.with_event_type(Operation::from(event_type));
+    }
+    if let Some(data_type) = string_at(instance, "data_type") {
+        request = request.with_data_type(DataType::from(data_type));
+    }
+    serde_json::to_value(request).unwrap()
+}
 
 // --- The tests --------------------------------------------------------------
 
@@ -476,26 +521,33 @@ const IGNORED: &[(&str, &str)] = &[
 fn every_schema_is_mapped_or_ignored() {
     let spec = load_spec();
     let in_spec: BTreeSet<&str> = schemas(&spec).keys().map(String::as_str).collect();
-    let mapped: Vec<&str> = models().iter().map(|(name, _)| *name).collect();
+    let mapped: Vec<&str> = models()
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(requests().iter().map(|(name, _)| *name))
+        .collect();
     let ignored: Vec<&str> = IGNORED.iter().map(|(name, _)| *name).collect();
 
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
     for name in mapped.iter().chain(&ignored) {
         if !seen.insert(*name) {
-            problems.push(format!("{name}: listed twice in models() / IGNORED"));
+            problems.push(format!(
+                "{name}: listed twice in models() / requests() / IGNORED"
+            ));
         }
         if !in_spec.contains(name) {
             problems.push(format!(
-                "{name}: listed in models() or IGNORED but not in the spec; remove the entry"
+                "{name}: listed in models(), requests() or IGNORED but not in the spec; \
+                 remove the entry"
             ));
         }
     }
     for name in &in_spec {
         if !seen.contains(name) {
             problems.push(format!(
-                "{name}: schema is neither mapped in models() nor listed in IGNORED; \
-                 add a Rust type for it, or ignore it with a reason"
+                "{name}: schema is neither mapped in models() or requests() nor listed in \
+                 IGNORED; add a Rust type for it, or ignore it with a reason"
             ));
         }
     }
@@ -650,6 +702,85 @@ fn endpoint_table_matches_the_spec() {
     assert_eq!(
         table, in_spec,
         "ENDPOINTS (left) differs from the spec's {PREFIX}* paths (right)"
+    );
+}
+
+#[test]
+fn request_bodies_match_the_spec() {
+    let spec = load_spec();
+    let synth = Synth {
+        schemas: schemas(&spec),
+    };
+    let mut problems = Vec::new();
+    for (name, build) in requests() {
+        let Some(schema) = synth.schemas.get(name) else {
+            continue; // reported by every_schema_is_mapped_or_ignored
+        };
+        let modes = (0..synth.variants(schema))
+            .map(|variant| Mode::Full { variant })
+            .chain([Mode::Minimal]);
+        for mode in modes {
+            let instance = synth.instance(schema, mode);
+            let written = build(&instance);
+            if written != instance {
+                problems.push(format!(
+                    "{name} ({mode:?}): the Rust request serializes to {written}, \
+                     the spec instance is {instance}"
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
+}
+
+/// Every `/v2/webhook/*` operation of the spec, as `METHOD path`, must be
+/// one that [`Admin`] sends, and the other way round. The requests are
+/// observed on a mock server, so this checks what `Admin` really does.
+#[tokio::test]
+async fn webhook_operations_match_the_spec() {
+    const ID: &str = "the-id";
+    let spec = load_spec();
+    let mut in_spec = BTreeSet::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        if !path.starts_with("/v2/webhook/") {
+            continue;
+        }
+        for method in item.as_object().unwrap().keys() {
+            in_spec.insert(format!("{} {path}", method.to_uppercase()));
+        }
+    }
+
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let admin = Admin::new("id", "secret")
+        .with_timeout(std::time::Duration::from_secs(5))
+        .with_base_url(&server.uri());
+    let create =
+        CreateSubscription::new("https://example.com", "t", Operation::Create, DataType::Tag);
+    // Only the requests matter here; an empty 204 does not decode.
+    let _ = admin.list().await;
+    let _ = admin.create(&create).await;
+    let _ = admin.get(ID).await;
+    let _ = admin.update(ID, &UpdateSubscription::new("t")).await;
+    let _ = admin.renew(ID).await;
+    let _ = admin.delete(ID).await;
+    let sent: BTreeSet<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| {
+            let path = request.url.path().replace(ID, "{id}");
+            format!("{} {path}", request.method)
+        })
+        .collect();
+
+    assert_eq!(
+        sent, in_spec,
+        "the operations Admin sends (left) differ from the spec's /v2/webhook/* operations (right)"
     );
 }
 

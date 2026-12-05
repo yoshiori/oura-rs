@@ -285,7 +285,7 @@ fn is_unreserved(c: char) -> bool {
 
 /// IDs become a path segment, so they are restricted to characters that need
 /// no escaping and cannot change which URL is requested.
-fn validate_document_id(id: &str) -> Result<()> {
+pub(crate) fn validate_document_id(id: &str) -> Result<()> {
     if id.is_empty() || id == "." || id == ".." || !id.chars().all(is_unreserved) {
         return Err(Error::invalid_argument(
             "the document ID must be non-empty and contain only ASCII letters, digits, \

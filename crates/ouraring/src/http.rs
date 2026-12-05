@@ -27,8 +27,7 @@ impl Client {
         query: &[(String, String)],
     ) -> Result<T> {
         let response = self.send(path, query).await?;
-        let body = response.bytes().await.map_err(Error::transport)?;
-        decode(&body)
+        decode_response(response).await
     }
 
     async fn send(&self, path: &str, query: &[(String, String)]) -> Result<reqwest::Response> {
@@ -77,6 +76,12 @@ impl Client {
     }
 }
 
+/// Reads a successful response's body and decodes it as JSON.
+pub(crate) async fn decode_response<T: DeserializeOwned>(response: reqwest::Response) -> Result<T> {
+    let body = response.bytes().await.map_err(Error::transport)?;
+    decode(&body)
+}
+
 /// Decodes JSON, reporting where in the document it failed but never the
 /// document itself (it is health data).
 pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
@@ -110,7 +115,10 @@ fn rate_limited(headers: &HeaderMap) -> Error {
     }
 }
 
-async fn error_from_response(response: reqwest::Response) -> Error {
+/// Maps a non-success response to an [`Error`]: 429 with its rate-limit
+/// headers, 400/401/403/404 with Oura's `detail`, 422 with its issues, and
+/// anything else as [`Error::Api`].
+pub(crate) async fn error_from_response(response: reqwest::Response) -> Error {
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
         return rate_limited(response.headers());

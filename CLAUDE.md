@@ -35,7 +35,8 @@ MSRV is 1.89 (checked in CI); develop on stable. There is no `rust-toolchain.tom
 One small module per concern:
 
 - `client.rs`: `Client` (an `Arc<Inner>`, cheap to clone) and `ClientBuilder`
-- `http.rs`: the request pipeline, `Client::get_json`, used by every endpoint
+- `http.rs`: the request pipeline, `Client::get_json`, used by every endpoint, and
+  the status-to-`Error` mapping and decoding shared with `webhook::Admin`
 - `auth.rs`: `AccessToken`, `TokenSource`, `StaticToken`, and the private
   `DynTokenSource` that type-erases a source (boxed futures) so `Client` is not generic
 - `retry.rs`: `RetryPolicy` (HTTP 429 handling)
@@ -51,6 +52,7 @@ One small module per concern:
   `ZonedDateTime` cannot parse offset-only strings)
 - `models/`: response types; `models/mod.rs` holds the model macros
 - `oauth/`: the public `ouraring::oauth` module (see "OAuth2" below)
+- `webhook/`: the public `ouraring::webhook` module (see "Webhooks" below)
 
 ### OAuth2 (`oauth/`)
 
@@ -84,6 +86,24 @@ the user out. Inside the in-process mutex, then the store's `lock()`:
 The critical section runs in a `tokio::spawn`ed task holding both guards, so a
 cancelled request cannot drop freshly refreshed tokens. Each safeguard has a
 test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
+
+### Webhooks (`webhook/`)
+
+- `admin.rs`: `Admin`, a second self-contained HTTP user like `oauth::App`
+  (own lazily built `reqwest::Client`, deferred config errors). It sends
+  `x-client-id` / `x-client-secret` (the secret header marked sensitive),
+  never `Authorization`. IDs go through `validate_document_id`. Errors use
+  the shared `http::error_from_response` and bodies `http::decode_response`;
+  429 is not retried. Oura answers 403 (not 404) for an unknown subscription ID.
+- `model.rs`: `Subscription` (response rules), `Operation`, `DataType`
+  (`string_enum!`, reached through `crate::models::{string_enum, impl_extra}`),
+  and the serialize-only request types (private fields, `with_*` for optional
+  ones, `None` left out of the JSON, verification token redacted in `Debug`).
+- `verification.rs`: `challenge_response`, the pure answer to Oura's
+  verification GET. No event type and no signature check: the docs show both
+  only by example (see the module docs).
+- `tests/spec_conformance.rs` checks the request bodies (`requests()`) and that
+  the `/v2/webhook/*` operations equal what `Admin` sends to a mock server.
 
 ### Request pipeline (`http.rs`)
 

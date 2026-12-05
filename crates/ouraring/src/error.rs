@@ -14,9 +14,13 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub enum Error {
     /// HTTP 401: the token was rejected, and the [`TokenSource`](crate::TokenSource)
     /// did not supply a different one (or the retry with it was rejected too).
+    /// From [`webhook::Admin`](crate::webhook::Admin): the client ID or
+    /// secret was missing or rejected.
     #[error(
-        "Oura rejected the access token (HTTP 401: {detail}): it is expired, revoked or \
-         invalid; obtain a new one (re-run the OAuth flow or refresh it)"
+        "Oura rejected the credentials (HTTP 401: {detail}): the access token is expired, \
+         revoked or invalid, or for webhook subscriptions the client ID or secret is wrong; \
+         obtain a new token (re-run the OAuth flow or refresh it), or copy the application's \
+         credentials again"
     )]
     #[non_exhaustive]
     Unauthorized {
@@ -24,11 +28,14 @@ pub enum Error {
         detail: String,
     },
 
-    /// HTTP 403: the token is valid but may not read this data.
+    /// HTTP 403: the token is valid but may not read this data. From
+    /// [`webhook::Admin`](crate::webhook::Admin): Oura's spec documents 403
+    /// for a subscription ID that does not exist.
     #[error(
         "Oura refused access (HTTP 403: {detail}): the token lacks the scope for this data, \
-         or the user's Oura membership has expired; request the scope in the OAuth flow \
-         or ask the user to renew their membership"
+         or the user's Oura membership has expired, or for webhook subscriptions no \
+         subscription has this ID; request the scope in the OAuth flow, ask the user to \
+         renew their membership, or list the subscriptions to find the right ID"
     )]
     #[non_exhaustive]
     Forbidden {
@@ -422,6 +429,14 @@ mod tests {
                 assert!(message.contains(needle), "{message:?} lacks {needle:?}");
             }
         }
+    }
+
+    #[test]
+    fn credential_messages_cover_webhook_admin_too() {
+        let message = Error::Unauthorized { detail: detail() }.to_string();
+        assert!(message.contains("client ID or secret"), "{message}");
+        let message = Error::Forbidden { detail: detail() }.to_string();
+        assert!(message.contains("no subscription has this ID"), "{message}");
     }
 
     #[test]

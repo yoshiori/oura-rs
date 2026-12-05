@@ -5,6 +5,7 @@
 use std::fmt::Debug;
 
 use ouraring::models::*;
+use ouraring::webhook::{DataType, Operation, Subscription};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -106,9 +107,12 @@ struct_model! {
     TimeSeries {}
     Vo2Max {}
     Workout { intensity, source }
+    Subscription { event_type, data_type }
 }
 
 enum_model!(
+    DataType,
+    Operation,
     DailyStressSummary,
     HeartRateSource,
     ResilienceLevel,

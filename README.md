@@ -60,6 +60,31 @@ export OURA_CLIENT_ID=... OURA_CLIENT_SECRET=... OURA_REDIRECT_URI=http://localh
 cargo run -p ouraring --example oauth_login -- ~/.config/ouraring-example/tokens.json
 ```
 
+## Webhooks
+
+Oura recommends webhooks over polling. Subscriptions belong to the OAuth
+application, so `ouraring::webhook::Admin` authenticates with the client ID and
+secret instead of a user token:
+
+```rust,ignore
+use ouraring::webhook::{Admin, CreateSubscription, DataType, Operation};
+
+let admin = Admin::new(client_id, client_secret).with_user_agent("my-app/1.0");
+let subscription = admin
+    .create(&CreateSubscription::new(
+        "https://example.com/oura-webhook",
+        "a-long-random-verification-token",
+        Operation::Update,
+        DataType::DailySleep,
+    ))
+    .await?;
+admin.renew(&subscription.id).await?; // before `expiration_time`
+```
+
+`list`, `get`, `update` and `delete` work the same way. Your server has to
+answer Oura's verification request (`webhook::challenge_response` builds the
+answer); the module documentation describes the event requests it then receives.
+
 ## Building and testing
 
 ```sh
