@@ -72,6 +72,12 @@ until its first release.
   the errors every request can return listed once on `Error`, and the
   cancellation safety of `Pages::next_page` / `next` (safe) and `all` (not)
   documented and tested.
+- `ouraring`: `RefreshingTokenSource` is `Clone`; clones share the cached tokens
+  and refresh once between them, even with a store that cannot lock.
+  `TokenSource` is implemented for `Arc<T: TokenSource>` and `TokenStore` for
+  `Arc<S: TokenStore>`, forwarding every method (`renew` and `lock`
+  included). Both traits document an implementor example and that they are
+  not dyn-compatible (wrap the alternatives in an enum instead).
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

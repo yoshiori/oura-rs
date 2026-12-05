@@ -41,8 +41,9 @@ One small module per concern:
 - `client.rs`: `Client` (an `Arc<Inner>`, cheap to clone) and `ClientBuilder`
 - `http.rs`: the request pipeline, `Client::get_json`, used by every endpoint, and
   the status-to-`Error` mapping and decoding shared with `webhook::Admin`
-- `auth.rs`: `AccessToken`, `TokenSource`, `StaticToken`, and the private
-  `DynTokenSource` that type-erases a source (boxed futures) so `Client` is not generic
+- `auth.rs`: `AccessToken`, `TokenSource` (also for `Arc<T>`, forwarding both
+  methods), `StaticToken`, and the private `DynTokenSource` that type-erases a
+  source (boxed futures) so `Client` is not generic
 - `retry.rs`: `RetryPolicy` (HTTP 429 handling)
 - `error.rs`: `Error`, `ValidationIssue`, `Result`
 - `pages.rs`: `Pages<T>` / `Page<T>`, the lazy pager that follows `next_token`.
@@ -70,10 +71,11 @@ One small module per concern:
 - `token_set.rs`: `TokenSet` and its stored JSON shape (flat; only ever add
   optional fields, pinned by a golden test).
 - `store.rs`: `TokenStore` (`load`, `save`, `lock` returning a `StoreLock`
-  guard; default no-op), `MemoryTokenStore`. `file_store.rs`: `FileTokenStore`
+  guard; default no-op; also for `Arc<S>`, forwarding `lock` too), `MemoryTokenStore`. `file_store.rs`: `FileTokenStore`
   (temp file + fsync + rename, 0600 / 0700, `File::lock` on `<path>.lock` in
   `spawn_blocking`).
-- `refreshing.rs`: `RefreshingTokenSource`. Its tests (fake clock via the
+- `refreshing.rs`: `RefreshingTokenSource`; clones share the `Arc`ed state
+  mutex, so they act as one source. Its tests (fake clock via the
   `#[cfg(test)]` `with_clock`) live in `refreshing/tests.rs`.
 
 The refresh ordering is the invariant everything else serves. Oura's refresh

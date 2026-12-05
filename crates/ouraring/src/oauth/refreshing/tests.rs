@@ -526,6 +526,38 @@ async fn sources_sharing_a_store_reload_it_instead_of_spending_the_refresh_token
 }
 
 #[tokio::test]
+async fn clones_refresh_once_even_with_a_store_that_cannot_lock() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(TOKEN_PATH))
+        .respond_with(token_response("a1", "r1").set_delay(Duration::from_millis(100)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let clock = FakeClock::new();
+    // Without a store lock, only the state the clones share can keep them
+    // from spending the refresh token twice.
+    let store = UnlockedStore::default();
+    store
+        .0
+        .set(Some(tokens("a0", Some("r0"), expires_in(3600))));
+    let first = source(&server, store, &clock);
+    let second = first.clone();
+    clock.advance(3600);
+
+    let (a, b) =
+        within_test_timeout(async { tokio::join!(first.access_token(), second.access_token()) })
+            .await;
+    assert_eq!(a.unwrap(), AccessToken::new("a1"));
+    assert_eq!(b.unwrap(), AccessToken::new("a1"));
+    let renewed = within_test_timeout(second.renew(&AccessToken::new("a0")))
+        .await
+        .unwrap();
+    assert_eq!(renewed, Some(AccessToken::new("a1")));
+    assert_eq!(token_requests(&server).await, 1);
+}
+
+#[tokio::test]
 async fn sources_sharing_a_store_renew_once_after_a_401() {
     let server = MockServer::start().await;
     refresh_mock("r0", "a1", "r1")

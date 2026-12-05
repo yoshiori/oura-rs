@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use crate::Result;
 
@@ -84,6 +85,34 @@ secret_string! {
 /// To report a failure of your own (a token file that cannot be read, a
 /// refresh request that failed), return
 /// [`Error::token_source`](crate::Error::token_source).
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use ouraring::{AccessToken, Client, Error, Result, TokenSource};
+///
+/// /// Reads the token from an environment variable before every request.
+/// struct EnvToken;
+///
+/// impl TokenSource for EnvToken {
+///     async fn access_token(&self) -> Result<AccessToken> {
+///         std::env::var("MY_OURA_TOKEN")
+///             .map(AccessToken::new)
+///             .map_err(|e| Error::token_source(format!("MY_OURA_TOKEN: {e}")))
+///     }
+/// }
+///
+/// // `Arc<T>` is a `TokenSource` too, so one source can serve several clients.
+/// let source = Arc::new(EnvToken);
+/// let client = Client::builder().token_source(source.clone()).build()?;
+/// # let _ = client;
+/// # Ok::<(), Error>(())
+/// ```
+///
+/// The methods return `impl Future`, so the trait is not dyn-compatible:
+/// there is no `Box<dyn TokenSource>`. [`Client`](crate::Client) erases the
+/// type itself. To choose between sources at run time, wrap them in an enum
+/// (or a struct) that implements `TokenSource` by delegating to the variant.
 pub trait TokenSource: Send + Sync + 'static {
     /// Returns the token to send with the next request.
     ///
@@ -111,6 +140,20 @@ pub trait TokenSource: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<AccessToken>>> + Send {
         let _ = rejected;
         async { Ok(None) }
+    }
+}
+
+/// Shares one source between several clients; both methods are forwarded.
+impl<T: TokenSource> TokenSource for Arc<T> {
+    fn access_token(&self) -> impl Future<Output = Result<AccessToken>> + Send {
+        T::access_token(self)
+    }
+
+    fn renew(
+        &self,
+        rejected: &AccessToken,
+    ) -> impl Future<Output = Result<Option<AccessToken>>> + Send {
+        T::renew(self, rejected)
     }
 }
 
@@ -182,6 +225,28 @@ mod tests {
         let secret = ClientSecret::new("very-secret-client");
         assert_eq!(format!("{secret:?}"), "ClientSecret(REDACTED)");
         assert_eq!(secret.expose_secret(), "very-secret-client");
+    }
+
+    /// Renews to `"renewed"`, unlike the trait's default.
+    struct Renewing;
+
+    impl TokenSource for Renewing {
+        async fn access_token(&self) -> Result<AccessToken> {
+            Ok(AccessToken::new("current"))
+        }
+
+        async fn renew(&self, _rejected: &AccessToken) -> Result<Option<AccessToken>> {
+            Ok(Some(AccessToken::new("renewed")))
+        }
+    }
+
+    #[tokio::test]
+    async fn arc_forwards_both_methods() {
+        let shared = std::sync::Arc::new(Renewing);
+        let current = TokenSource::access_token(&shared).await.unwrap();
+        assert_eq!(current.expose_secret(), "current");
+        let renewed = TokenSource::renew(&shared, &current).await.unwrap();
+        assert_eq!(renewed, Some(AccessToken::new("renewed")));
     }
 
     #[test]

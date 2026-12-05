@@ -143,6 +143,20 @@ impl<S: TokenStore> TokenSource for RefreshingTokenSource<S> {
     }
 }
 
+/// Clones share the cached tokens and serialize their refreshes like one
+/// source, whatever the store's [`lock`](TokenStore::lock) does. The store
+/// itself need not be `Clone`.
+impl<S: TokenStore> Clone for RefreshingTokenSource<S> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            state: self.state.clone(),
+            skew: self.skew,
+            clock: self.clock.clone(),
+        }
+    }
+}
+
 impl<S: TokenStore> fmt::Debug for RefreshingTokenSource<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RefreshingTokenSource")
