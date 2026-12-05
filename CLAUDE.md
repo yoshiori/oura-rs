@@ -100,7 +100,7 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
   fail at call time (like `ClientBuilder::build`). It sends
   `x-client-id` / `x-client-secret` (the secret header marked sensitive),
   never `Authorization`. IDs go through `validate_document_id`. Errors use
-  the shared `http::error_from_response` and bodies `http::decode_response`;
+  the shared `http::error_from_response` (with `CredentialKind::ClientCredentials`, so 401/403 messages give webhook advice) and bodies `http::decode_response`;
   429 is not retried. Oura answers 403 (not 404) for an unknown subscription ID.
 - `model.rs`: `Subscription` (response rules), `Operation`, `DataType`
   (`string_enum!`, reached through `crate::models::{string_enum, impl_extra}`),

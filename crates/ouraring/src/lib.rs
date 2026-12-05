@@ -139,7 +139,7 @@ pub use endpoint::{
     Collection, Document, ENDPOINTS, EndpointInfo, EndpointKind, Listing, Raw, Record, Sample,
     Series,
 };
-pub use error::{Error, OAuthErrorCode, ReauthReason, Result, ValidationIssue};
+pub use error::{CredentialKind, Error, OAuthErrorCode, ReauthReason, Result, ValidationIssue};
 pub use offset_datetime::{OffsetDateTime, ParseOffsetDateTimeError};
 pub use pages::{Page, Pages};
 pub use range::{DateRange, DateTimeRange};

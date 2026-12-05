@@ -51,7 +51,12 @@ impl fmt::Display for CliError {
                 f,
                 "not logged in, or the Oura login has expired ({message}); run `ouraring login`"
             ),
-            Self::Oura(error @ ouraring::Error::Unauthorized { .. }) => {
+            Self::Oura(
+                error @ ouraring::Error::Unauthorized {
+                    credentials: ouraring::CredentialKind::AccessToken,
+                    ..
+                },
+            ) => {
                 write!(f, "{error}; with this CLI, run `ouraring login`")
             }
             Self::Oura(error) => write!(f, "{error}"),

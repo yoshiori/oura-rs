@@ -5,7 +5,7 @@ use std::time::Duration;
 use ouraring::webhook::{
     Admin, CreateSubscription, DataType, Operation, Subscription, UpdateSubscription,
 };
-use ouraring::{ClientSecret, Error};
+use ouraring::{ClientSecret, CredentialKind, Error};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -293,7 +293,7 @@ async fn error_statuses_map_to_errors() {
                 json!({"detail": "Missing x-client-id or x-client-secret headers."}),
             ),
             |e| {
-                matches!(e, Error::Unauthorized { detail, .. }
+                matches!(e, Error::Unauthorized { detail, credentials: CredentialKind::ClientCredentials, .. }
                     if detail == "Missing x-client-id or x-client-secret headers.")
             },
         ),
@@ -302,7 +302,7 @@ async fn error_statuses_map_to_errors() {
                 r#"{"detail":"Webhook with specified id does not exist."}"#,
                 "application/json",
             ),
-            |e| matches!(e, Error::Forbidden { detail, .. } if detail.contains("does not exist")),
+            |e| matches!(e, Error::Forbidden { detail, credentials: CredentialKind::ClientCredentials, .. } if detail.contains("does not exist")),
         ),
         (
             ResponseTemplate::new(404).set_body_json(json!({"detail": "Not Found"})),

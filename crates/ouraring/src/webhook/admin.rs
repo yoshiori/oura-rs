@@ -11,7 +11,7 @@ use crate::auth::ClientSecret;
 use crate::client::{DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, parse_http_url, validate_user_agent};
 use crate::endpoint::validate_document_id;
 use crate::http::{decode_response, error_from_response};
-use crate::{Error, Result};
+use crate::{CredentialKind, Error, Result};
 
 const DEFAULT_BASE_URL: &str = "https://api.ouraring.com";
 const SUBSCRIPTION_PATH: &str = "/v2/webhook/subscription";
@@ -192,7 +192,7 @@ impl Admin {
         if response.status().is_success() {
             return Ok(response);
         }
-        Err(error_from_response(response).await)
+        Err(error_from_response(response, CredentialKind::ClientCredentials).await)
     }
 
     /// Checks the configuration and returns the HTTP client and the two

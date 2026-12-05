@@ -12,35 +12,31 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// HTTP 401: the token was rejected, and the [`TokenSource`](crate::TokenSource)
-    /// did not supply a different one (or the retry with it was rejected too).
-    /// From [`webhook::Admin`](crate::webhook::Admin): the client ID or
-    /// secret was missing or rejected.
-    #[error(
-        "Oura rejected the credentials (HTTP 401: {detail}): the access token is expired, \
-         revoked or invalid, or for webhook subscriptions the client ID or secret is wrong; \
-         obtain a new token (re-run the OAuth flow or refresh it), or copy the application's \
-         credentials again"
-    )]
+    /// HTTP 401. From a [`Client`](crate::Client): the access token was
+    /// rejected, and the [`TokenSource`](crate::TokenSource) did not supply a
+    /// different one (or the retry with it was rejected too). From
+    /// [`webhook::Admin`](crate::webhook::Admin): the client ID or secret was
+    /// missing or rejected. `credentials` says which.
+    #[error("{}", unauthorized_message(detail, *credentials))]
     #[non_exhaustive]
     Unauthorized {
         /// The `detail` message from Oura.
         detail: String,
+        /// Which credentials Oura rejected.
+        credentials: CredentialKind,
     },
 
-    /// HTTP 403: the token is valid but may not read this data. From
-    /// [`webhook::Admin`](crate::webhook::Admin): Oura's spec documents 403
-    /// for a subscription ID that does not exist.
-    #[error(
-        "Oura refused access (HTTP 403: {detail}): the token lacks the scope for this data, \
-         or the user's Oura membership has expired, or for webhook subscriptions no \
-         subscription has this ID; request the scope in the OAuth flow, ask the user to \
-         renew their membership, or list the subscriptions to find the right ID"
-    )]
+    /// HTTP 403. From a [`Client`](crate::Client): the token is valid but may
+    /// not read this data. From [`webhook::Admin`](crate::webhook::Admin):
+    /// Oura's spec documents 403 for a subscription ID that does not exist.
+    /// `credentials` says which.
+    #[error("{}", forbidden_message(detail, *credentials))]
     #[non_exhaustive]
     Forbidden {
         /// The `detail` message from Oura.
         detail: String,
+        /// Which credentials the request was sent with.
+        credentials: CredentialKind,
     },
 
     /// HTTP 404: no such document or endpoint.
@@ -296,6 +292,46 @@ impl Error {
     }
 }
 
+/// Which credentials a request carried, for [`Error::Unauthorized`] and
+/// [`Error::Forbidden`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CredentialKind {
+    /// A user's OAuth access token, sent by a [`Client`](crate::Client).
+    AccessToken,
+    /// The application's client ID and secret, sent by
+    /// [`webhook::Admin`](crate::webhook::Admin).
+    ClientCredentials,
+}
+
+fn unauthorized_message(detail: &str, credentials: CredentialKind) -> String {
+    match credentials {
+        CredentialKind::AccessToken => format!(
+            "Oura rejected the access token (HTTP 401: {detail}): it is expired, revoked or \
+             invalid; obtain a new one (refresh it, or run the OAuth login flow again)"
+        ),
+        CredentialKind::ClientCredentials => format!(
+            "Oura rejected the application's credentials (HTTP 401: {detail}): the client ID \
+             or client secret is missing or wrong; copy both again from \
+             https://cloud.ouraring.com/oauth/applications"
+        ),
+    }
+}
+
+fn forbidden_message(detail: &str, credentials: CredentialKind) -> String {
+    match credentials {
+        CredentialKind::AccessToken => format!(
+            "Oura refused access (HTTP 403: {detail}): the token lacks the scope for this data, \
+             or the user's Oura membership has expired; request the scope in the OAuth login \
+             flow, or ask the user to renew their membership"
+        ),
+        CredentialKind::ClientCredentials => format!(
+            "Oura refused the webhook request (HTTP 403: {detail}): no subscription has this ID \
+             for this application; list the subscriptions to find the right ID"
+        ),
+    }
+}
+
 /// Why [`Error::ReauthRequired`] was returned: what a program can tell the
 /// user, or decide, without reading the message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -398,14 +434,6 @@ mod tests {
     fn messages_state_cause_and_remedy() {
         let cases: Vec<(Error, &[&str])> = vec![
             (
-                Error::Unauthorized { detail: detail() },
-                &["401", "expired, revoked or invalid", "OAuth", "some detail"],
-            ),
-            (
-                Error::Forbidden { detail: detail() },
-                &["403", "scope", "membership", "some detail"],
-            ),
-            (
                 Error::NotFound { detail: detail() },
                 &["404", "document ID", "some detail"],
             ),
@@ -487,18 +515,91 @@ mod tests {
         }
     }
 
+    fn unauthorized(credentials: CredentialKind) -> String {
+        Error::Unauthorized {
+            detail: detail(),
+            credentials,
+        }
+        .to_string()
+    }
+
+    fn forbidden(credentials: CredentialKind) -> String {
+        Error::Forbidden {
+            detail: detail(),
+            credentials,
+        }
+        .to_string()
+    }
+
+    /// Each kind of caller gets only the advice that applies to it.
     #[test]
-    fn credential_messages_cover_webhook_admin_too() {
-        let message = Error::Unauthorized { detail: detail() }.to_string();
-        assert!(message.contains("client ID or secret"), "{message}");
-        let message = Error::Forbidden { detail: detail() }.to_string();
-        assert!(message.contains("no subscription has this ID"), "{message}");
+    fn credential_messages_match_the_credentials_sent() {
+        let cases: [(String, &[&str], &[&str]); 4] = [
+            (
+                unauthorized(CredentialKind::AccessToken),
+                &[
+                    "401",
+                    "some detail",
+                    "access token",
+                    "expired, revoked or invalid",
+                    "OAuth login flow",
+                ],
+                &["client ID", "client secret", "subscription"],
+            ),
+            (
+                unauthorized(CredentialKind::ClientCredentials),
+                &[
+                    "401",
+                    "some detail",
+                    "client ID or client secret",
+                    "oauth/applications",
+                ],
+                &["access token", "OAuth login flow", "refresh"],
+            ),
+            (
+                forbidden(CredentialKind::AccessToken),
+                &["403", "some detail", "scope", "membership"],
+                &["subscription", "client ID"],
+            ),
+            (
+                forbidden(CredentialKind::ClientCredentials),
+                &[
+                    "403",
+                    "some detail",
+                    "no subscription has this ID",
+                    "list the subscriptions",
+                ],
+                &["scope", "membership", "token"],
+            ),
+        ];
+        for (message, present, absent) in cases {
+            for needle in present {
+                assert!(message.contains(needle), "{message:?} lacks {needle:?}");
+            }
+            for needle in absent {
+                assert!(!message.contains(needle), "{message:?} has {needle:?}");
+            }
+        }
     }
 
     #[test]
     fn status_and_retry_after() {
-        assert_eq!(Error::Unauthorized { detail: detail() }.status(), Some(401));
-        assert_eq!(Error::Forbidden { detail: detail() }.status(), Some(403));
+        assert_eq!(
+            Error::Unauthorized {
+                detail: detail(),
+                credentials: CredentialKind::AccessToken
+            }
+            .status(),
+            Some(401)
+        );
+        assert_eq!(
+            Error::Forbidden {
+                detail: detail(),
+                credentials: CredentialKind::ClientCredentials
+            }
+            .status(),
+            Some(403)
+        );
         assert_eq!(Error::NotFound { detail: detail() }.status(), Some(404));
         assert_eq!(Error::BadRequest { detail: detail() }.status(), Some(400));
         assert_eq!(Error::Validation { errors: vec![] }.status(), Some(422));

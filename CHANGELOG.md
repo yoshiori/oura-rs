@@ -41,13 +41,19 @@ until its first release.
   `message` where you read `reason`; match
   `OAuth { error: OAuthErrorCode::InvalidGrant, .. }` instead of comparing
   strings, or use `error.as_str()` for the raw code.
+- `ouraring`: `Error::Unauthorized` and `Error::Forbidden` carry
+  `credentials: CredentialKind` (`AccessToken` from a `Client`,
+  `ClientCredentials` from `webhook::Admin`), and their messages give only the
+  advice for that kind instead of both. Migration: code that builds these
+  variants or matches them exhaustively adds the field or `..`; code that
+  matched the old combined message text should match `credentials` instead.
 
 ### Added
 
 - `ouraring`: `UnknownValue` (`as_str`, `Display`, `AsRef<str>`).
 - `ouraring`: `ReauthReason` and `OAuthErrorCode` (the RFC 6749 / 6750 / 7009
   codes, with `Unknown` for others), so callers can branch on errors without
-  comparing strings.
+  comparing strings; `CredentialKind`.
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

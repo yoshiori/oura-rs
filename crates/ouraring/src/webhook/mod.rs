@@ -66,7 +66,9 @@
 //! Errors map as for [`Client`](crate::Client): missing or wrong credentials
 //! are [`Error::Unauthorized`](crate::Error::Unauthorized), and an unknown
 //! subscription ID is [`Error::Forbidden`](crate::Error::Forbidden) (HTTP
-//! 403, as Oura's spec documents). HTTP 429 is returned as
+//! 403, as Oura's spec documents). Both carry
+//! [`CredentialKind::ClientCredentials`](crate::CredentialKind::ClientCredentials),
+//! so their messages give webhook advice only. HTTP 429 is returned as
 //! [`Error::RateLimited`](crate::Error::RateLimited) without retrying.
 
 mod admin;

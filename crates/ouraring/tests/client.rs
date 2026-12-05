@@ -9,7 +9,7 @@ use std::time::Duration;
 use jiff::civil::date;
 use jiff::{SignedDuration, Timestamp};
 use ouraring::models::DailySleep;
-use ouraring::{AccessToken, Client, Error, RetryPolicy, TokenSource};
+use ouraring::{AccessToken, Client, CredentialKind, Error, RetryPolicy, TokenSource};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -386,7 +386,7 @@ async fn unauthorized_with_static_token_is_not_retried() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, Error::Unauthorized { detail, .. } if detail == "token expired"),
+        matches!(&err, Error::Unauthorized { detail, credentials: CredentialKind::AccessToken, .. } if detail == "token expired"),
         "{err:?}"
     );
     assert_eq!(requests(&server).await.len(), 1);
@@ -552,7 +552,7 @@ async fn statuses_map_to_error_variants() {
     );
     let err = raw.get("/status/403", &[]).await.unwrap_err();
     assert!(
-        matches!(&err, Error::Forbidden { detail, .. } if detail == "no scope"),
+        matches!(&err, Error::Forbidden { detail, credentials: CredentialKind::AccessToken, .. } if detail == "no scope"),
         "{err:?}"
     );
     let err = raw.get("/status/404", &[]).await.unwrap_err();

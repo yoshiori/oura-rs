@@ -8,7 +8,7 @@ use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Client, Error, Result, ValidationIssue};
+use crate::{Client, CredentialKind, Error, Result, ValidationIssue};
 
 /// Error bodies are kept only up to this size: enough for any API message,
 /// small enough not to bloat errors with a misbehaving proxy's HTML page.
@@ -56,7 +56,9 @@ impl Client {
                         token = new_token;
                         continue;
                     }
-                    _ => return Err(error_from_response(response).await),
+                    _ => {
+                        return Err(error_from_response(response, CredentialKind::AccessToken).await);
+                    }
                 }
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
@@ -71,7 +73,7 @@ impl Client {
                 }
                 return Err(error);
             }
-            return Err(error_from_response(response).await);
+            return Err(error_from_response(response, CredentialKind::AccessToken).await);
         }
     }
 }
@@ -118,13 +120,16 @@ fn rate_limited(headers: &HeaderMap) -> Error {
 /// Maps a non-success response to an [`Error`]: 429 with its rate-limit
 /// headers, 400/401/403/404 with Oura's `detail`, 422 with its issues, and
 /// anything else as [`Error::Api`].
-pub(crate) async fn error_from_response(response: reqwest::Response) -> Error {
+pub(crate) async fn error_from_response(
+    response: reqwest::Response,
+    credentials: CredentialKind,
+) -> Error {
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
         return rate_limited(response.headers());
     }
     match response.bytes().await {
-        Ok(body) => error_from_body(status.as_u16(), &body),
+        Ok(body) => error_from_body(status.as_u16(), &body, credentials),
         Err(e) => Error::transport(e),
     }
 }
@@ -149,7 +154,7 @@ struct RawValidationIssue {
     msg: String,
 }
 
-fn error_from_body(status: u16, body: &[u8]) -> Error {
+fn error_from_body(status: u16, body: &[u8], credentials: CredentialKind) -> Error {
     if status == 422 {
         return match serde_json::from_slice::<ValidationBody>(body) {
             Ok(parsed) => Error::Validation {
@@ -168,8 +173,14 @@ fn error_from_body(status: u16, body: &[u8]) -> Error {
     };
     match status {
         400 => Error::BadRequest { detail: detail() },
-        401 => Error::Unauthorized { detail: detail() },
-        403 => Error::Forbidden { detail: detail() },
+        401 => Error::Unauthorized {
+            detail: detail(),
+            credentials,
+        },
+        403 => Error::Forbidden {
+            detail: detail(),
+            credentials,
+        },
         404 => Error::NotFound { detail: detail() },
         _ => Error::Api {
             status,
@@ -209,35 +220,52 @@ pub(crate) fn truncated(body: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn from_body(status: u16, body: &[u8]) -> Error {
+        error_from_body(status, body, CredentialKind::AccessToken)
+    }
+
     #[test]
     fn detail_bodies_map_to_variants() {
         let body = br#"{"detail":"nope"}"#;
+        assert!(matches!(from_body(400, body), Error::BadRequest { detail } if detail == "nope"));
         assert!(
-            matches!(error_from_body(400, body), Error::BadRequest { detail } if detail == "nope")
+            matches!(from_body(401, body), Error::Unauthorized { detail, .. } if detail == "nope")
         );
         assert!(
-            matches!(error_from_body(401, body), Error::Unauthorized { detail } if detail == "nope")
+            matches!(from_body(403, body), Error::Forbidden { detail, .. } if detail == "nope")
         );
-        assert!(
-            matches!(error_from_body(403, body), Error::Forbidden { detail } if detail == "nope")
-        );
-        assert!(
-            matches!(error_from_body(404, body), Error::NotFound { detail } if detail == "nope")
-        );
+        assert!(matches!(from_body(404, body), Error::NotFound { detail } if detail == "nope"));
         assert!(matches!(
-            error_from_body(500, body),
+            from_body(500, body),
             Error::Api { status: 500, .. }
         ));
     }
 
     #[test]
+    fn credential_errors_carry_the_callers_credentials() {
+        for credentials in [
+            CredentialKind::AccessToken,
+            CredentialKind::ClientCredentials,
+        ] {
+            assert!(matches!(
+                error_from_body(401, b"", credentials),
+                Error::Unauthorized { credentials: c, .. } if c == credentials
+            ));
+            assert!(matches!(
+                error_from_body(403, b"", credentials),
+                Error::Forbidden { credentials: c, .. } if c == credentials
+            ));
+        }
+    }
+
+    #[test]
     fn non_json_detail_falls_back_to_body_text() {
         assert!(matches!(
-            error_from_body(404, b"Not Found"),
+            from_body(404, b"Not Found"),
             Error::NotFound { detail } if detail == "Not Found"
         ));
         assert!(matches!(
-            error_from_body(404, b""),
+            from_body(404, b""),
             Error::NotFound { detail } if detail == "no details given"
         ));
     }
@@ -245,7 +273,7 @@ mod tests {
     #[test]
     fn validation_body_is_parsed() {
         let body = br#"{"detail":[{"type":"missing","loc":["query",0,"start_date"],"msg":"Field required","input":null,"ctx":{}}]}"#;
-        let Error::Validation { errors } = error_from_body(422, body) else {
+        let Error::Validation { errors } = from_body(422, body) else {
             panic!("not a validation error");
         };
         assert_eq!(errors.len(), 1);
@@ -257,7 +285,7 @@ mod tests {
     #[test]
     fn long_bodies_are_truncated_on_a_char_boundary() {
         let body = "é".repeat(MAX_ERROR_BODY_BYTES);
-        let Error::Api { body, .. } = error_from_body(502, body.as_bytes()) else {
+        let Error::Api { body, .. } = from_body(502, body.as_bytes()) else {
             panic!("not an api error");
         };
         assert!(body.len() <= MAX_ERROR_BODY_BYTES + '…'.len_utf8());
