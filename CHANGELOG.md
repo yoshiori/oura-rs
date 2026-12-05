@@ -50,20 +50,26 @@ until its first release.
 - `ouraring`: no error message appears twice when the chain is printed (as
   `anyhow`'s `{:#}` does). `Transport`, `TokenSource` and `TokenStore` name the
   wrapped error's message in `Display`, and `source()` now continues with that
-  error's own source instead of returning it; `Decode`'s `Display` names only
-  the JSON path, and the serde message, which can quote the response value
-  that failed (health data), moved to `source()` alone. `Display`
-  texts are documented as not part of the stable API. Migration: to inspect
-  the wrapped error itself, match the variant's `source` field instead of
-  calling `source()`; print the chain (`{:#}` in `anyhow`) to see the serde
-  message of a `Decode` error.
+  error's own source instead of returning it. `Display` texts are documented
+  as not part of the stable API. Migration: to inspect the wrapped error
+  itself, match the variant's `source` field instead of calling `source()`.
+- `ouraring`: `Error::Decode` no longer stores serde's error, whose message
+  quotes the response value that failed (health data, or a token in an OAuth
+  response) and so reached `Debug`, the `source()` chain and the public
+  `source` field. The field is replaced by `reason: DecodeReason`, a closed
+  description (`MissingField`, `InvalidType { expected, found }` with
+  `JsonKind`s, `InvalidValue`, `Unparseable`, `Syntax { line, column }`,
+  `Truncated`, `Other`); `source()` returns `None`; a missing field's name
+  ends the `path`; `Display` reads, for example, "…at `data[3].score`:
+  expected an integer, found a string". Migration: match
+  `Decode { path, reason, .. }` instead of using `source`.
 
 ### Added
 
 - `ouraring`: `UnknownValue` (`as_str`, `Display`, `AsRef<str>`).
 - `ouraring`: `ReauthReason` and `OAuthErrorCode` (the RFC 6749 / 6750 / 7009
   codes, with `Unknown` for others), so callers can branch on errors without
-  comparing strings; `CredentialKind`.
+  comparing strings; `CredentialKind`; `DecodeReason` and `JsonKind`.
 - `ouraring`: `#[must_use]` on `ClientBuilder`, the endpoint handles
   (`Collection`, `Series`, `Listing`, `Raw`), `Pages`, `AuthorizationRequest`,
   the webhook request types and the `with_*` methods of `App`, `Admin` and

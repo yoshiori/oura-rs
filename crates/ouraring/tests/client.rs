@@ -858,6 +858,110 @@ async fn decode_errors_name_the_path_but_not_the_body() {
     }
 }
 
+/// Every message `error` can produce: `Display`, both `Debug` forms, and
+/// each message along the `source()` chain.
+fn everything_printed(error: &Error) -> Vec<String> {
+    let mut printed = vec![
+        error.to_string(),
+        format!("{error:?}"),
+        format!("{error:#?}"),
+    ];
+    let mut next = std::error::Error::source(error);
+    while let Some(cause) = next {
+        printed.push(cause.to_string());
+        printed.push(format!("{cause:?}"));
+        next = cause.source();
+    }
+    printed
+}
+
+#[tokio::test]
+async fn decode_errors_never_show_the_value_that_failed() {
+    use ouraring::{DecodeReason, JsonKind};
+
+    const CANARY_STRING: &str = "CANARY-7f3a";
+    const CANARY_INTEGER: &str = "424242";
+    const CANARY_FLOAT: &str = "4242.75";
+    const CANARY_DATE: &str = "1999-13-42";
+    const CANARY_TIMESTAMP: &str = "2026-11-01T99:42:00+09:00";
+    let mismatch = |expected, found| DecodeReason::InvalidType { expected, found };
+    let with_field = |field: &str, value: Value| {
+        let mut doc = sleep_doc("ok");
+        doc[field] = value;
+        doc
+    };
+    let mut missing_day = sleep_doc(CANARY_STRING);
+    missing_day.as_object_mut().unwrap().remove("day");
+    let page = |doc: Value| json!({ "data": [doc], "next_token": null }).to_string();
+    let cases: Vec<(String, &str, DecodeReason, &str)> = vec![
+        (
+            page(with_field("score", json!(CANARY_STRING))),
+            CANARY_STRING,
+            mismatch(JsonKind::Integer, JsonKind::String),
+            "data[0].score",
+        ),
+        (
+            page(with_field("id", json!(424_242))),
+            CANARY_INTEGER,
+            mismatch(JsonKind::String, JsonKind::Integer),
+            "data[0].id",
+        ),
+        (
+            page(with_field("score", json!(4242.75))),
+            CANARY_FLOAT,
+            mismatch(JsonKind::Integer, JsonKind::Number),
+            "data[0].score",
+        ),
+        (
+            page(with_field("day", json!(CANARY_DATE))),
+            CANARY_DATE,
+            DecodeReason::Unparseable,
+            "data[0].day",
+        ),
+        (
+            page(with_field("timestamp", json!(CANARY_TIMESTAMP))),
+            CANARY_TIMESTAMP,
+            DecodeReason::Unparseable,
+            "data[0].timestamp",
+        ),
+        (
+            page(missing_day),
+            CANARY_STRING,
+            DecodeReason::MissingField,
+            "data[0].day",
+        ),
+        (
+            format!(r#"{{"data": [{{"id": "{CANARY_STRING}"#),
+            CANARY_STRING,
+            DecodeReason::Truncated,
+            "data[0].id",
+        ),
+    ];
+
+    for (body, canary, reason, expected_path) in cases {
+        let server = MockServer::start().await;
+        Mock::given(path(SLEEP_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "application/json"))
+            .mount(&server)
+            .await;
+        let err = within_test_timeout(client(&server).daily_sleep().list(..).all())
+            .await
+            .unwrap_err();
+
+        for printed in everything_printed(&err) {
+            assert!(!printed.contains(canary), "{body} leaked into: {printed}");
+        }
+        let Error::Decode {
+            path, reason: got, ..
+        } = &err
+        else {
+            panic!("{body}: {err:?}");
+        };
+        assert_eq!((path.as_str(), *got), (expected_path, reason), "{body}");
+        assert!(err.to_string().contains(&got.to_string()), "{err}");
+    }
+}
+
 // --- sandbox and raw ---
 
 #[tokio::test]

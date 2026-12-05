@@ -121,6 +121,7 @@
 
 mod auth;
 mod client;
+mod decode_reason;
 mod endpoint;
 mod error;
 mod http;
@@ -135,6 +136,7 @@ pub mod webhook;
 
 pub use auth::{AccessToken, ClientSecret, StaticToken, TokenSource};
 pub use client::{Client, ClientBuilder};
+pub use decode_reason::{DecodeReason, JsonKind};
 pub use endpoint::{
     Collection, Document, ENDPOINTS, EndpointInfo, EndpointKind, Listing, Raw, Record, Sample,
     Series,

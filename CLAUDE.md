@@ -125,8 +125,17 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
    all five rate-limit headers.
 5. Other non-2xx: 400/403/404 (`{"detail": "..."}`), 422 (detail array) and
    anything else (`Error::Api`, body truncated to 1 KiB).
-6. Decode with `serde_path_to_error`. `Error::Decode` carries the JSON path,
-   never the body (it is health data).
+6. Decode with `serde_path_to_error`. `Error::Decode` carries the JSON path
+   (plus the field name for a missing field) and a `DecodeReason`, never the
+   body or serde's message: serde quotes the failing value, which is health
+   data. `decode_reason.rs` reads the message's fixed words (`invalid type: `,
+   the `Unexpected` word, the `, expected ` tail, `missing field \``) into
+   closed enums and drops it; unrecognised custom errors (jiff,
+   `OffsetDateTime`) become `Unparseable`. The canary test in
+   `tests/client.rs` (`decode_errors_never_show_the_value_that_failed`) checks
+   `Display`, `Debug` and the `source()` chain. The CLI's `verify/decode.rs`
+   keeps its own richer classification (it has the raw node); the two are
+   deliberately not shared.
 
 Typed endpoints build their path as `<prefix>/<T::PATH>`, where the prefix is
 `/v2/usercollection` or, in sandbox mode, `/v2/sandbox/usercollection`.
@@ -208,7 +217,11 @@ The sandbox needs any non-empty bearer token, never paginates, has no
 - `Display` and `Error` are written by hand (no `thiserror`): `Transport`,
   `TokenSource` and `TokenStore` name the wrapped error's message, and
   `source()` returns *its* source, so a chain walk prints each message once;
-  `Decode` shows only the path and returns the serde error from `source()`.
+  `Decode` shows the path and its `DecodeReason` and has no source (nothing
+  value-bearing is stored, so `Debug` is safe too).
+- No user data reaches an error: `Api { body }` keeps at most 1 KiB of a
+  *non-2xx* body (error pages), `BadRequest` / `NotFound` keep Oura's
+  `detail` message.
 - `Display` texts are not stable API. Anything a caller may branch on gets a
   field: `ReauthReason`, `OAuthErrorCode`, `CredentialKind`.
 - All variants are `#[non_exhaustive]`. The only public constructors are

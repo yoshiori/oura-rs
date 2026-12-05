@@ -8,7 +8,7 @@ use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Client, CredentialKind, Error, Result, ValidationIssue};
+use crate::{Client, CredentialKind, DecodeReason, Error, Result, ValidationIssue};
 
 /// Error bodies are kept only up to this size: enough for any API message,
 /// small enough not to bloat errors with a misbehaving proxy's HTML page.
@@ -90,18 +90,24 @@ pub(crate) async fn decode_response<T: DeserializeOwned>(response: reqwest::Resp
 /// document itself (it is health data).
 pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
     let mut deserializer = serde_json::Deserializer::from_slice(body);
-    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|e| {
-        let path = e.path().to_string();
-        Error::Decode {
-            path,
-            source: e.into_inner(),
-        }
-    })?;
-    deserializer.end().map_err(|source| Error::Decode {
-        path: ".".to_owned(),
-        source,
-    })?;
+    let value = serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|e| decode_error(e.path().to_string(), e.inner()))?;
+    deserializer
+        .end()
+        .map_err(|e| decode_error(".".to_owned(), &e))?;
     Ok(value)
+}
+
+/// Builds [`Error::Decode`] without keeping serde's message, which quotes
+/// the value that failed (see [`DecodeReason`]).
+fn decode_error(path: String, error: &serde_json::Error) -> Error {
+    let (reason, missing_field) = DecodeReason::classify(error);
+    let path = match missing_field {
+        Some(field) if path == "." => field,
+        Some(field) => format!("{path}.{field}"),
+        None => path,
+    };
+    Error::Decode { path, reason }
 }
 
 fn header<T: FromStr>(headers: &HeaderMap, name: &str) -> Option<T> {

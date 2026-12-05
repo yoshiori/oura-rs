@@ -1,6 +1,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::DecodeReason;
+
 /// A `Result` whose error is [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -38,8 +40,10 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// source. Walking the chain (as `anyhow`'s `{:#}` does) therefore prints
 /// every message exactly once. The wrapped error itself is in the variant's
 /// `source` field; the concrete type behind `Transport`'s `source` is
-/// unspecified. [`Decode`](Self::Decode) names only the JSON path and
-/// returns the decoding error from `source`.
+/// unspecified. [`Decode`](Self::Decode) has no source: serde's message
+/// quotes the response value that failed, so it is replaced by the path and
+/// a [`DecodeReason`], and neither `Display`, `Debug` nor the chain can show
+/// a value from the response.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -109,7 +113,9 @@ pub enum Error {
     Api {
         /// The HTTP status code.
         status: u16,
-        /// The start of the response body (at most 1 KiB).
+        /// The start of the response body (at most 1 KiB). Only non-success
+        /// responses get here, and their bodies are error pages or messages,
+        /// not the user's data.
         body: String,
     },
 
@@ -121,12 +127,19 @@ pub enum Error {
     },
 
     /// A successful response did not match the expected type.
+    ///
+    /// Neither field contains anything from the response: `path` is built
+    /// from the model's field names and array indexes, and `reason` from a
+    /// closed set. serde's own message, which quotes the value that failed,
+    /// is not kept.
     #[non_exhaustive]
     Decode {
-        /// Where in the JSON document decoding failed, such as `data[3].timestamp`.
+        /// Where in the JSON document decoding failed, such as
+        /// `data[3].timestamp`. For a missing field it ends with the field's
+        /// name; for invalid JSON it may be `.`.
         path: String,
-        /// The decoding error.
-        source: serde_json::Error,
+        /// Why decoding failed there.
+        reason: DecodeReason,
     },
 
     /// A successful response broke the API's protocol, such as a list that
@@ -239,10 +252,10 @@ impl fmt::Display for Error {
                 "could not reach the Oura API ({source}); check the network connection and \
                  the base URL, then retry"
             ),
-            Self::Decode { path, .. } => write!(
+            Self::Decode { path, reason } => write!(
                 f,
-                "could not decode the Oura response at `{path}`; the API may have changed: \
-                 please report it, and use `Client::raw` meanwhile"
+                "could not decode the Oura response at `{path}`: {reason}; the API may have \
+                 changed: please report it, and use `Client::raw` meanwhile"
             ),
             Self::InvalidResponse { message } => {
                 write!(f, "invalid response from Oura: {message}")
@@ -283,7 +296,6 @@ impl std::error::Error for Error {
             Self::Transport { source }
             | Self::TokenSource { source }
             | Self::TokenStore { source } => source.source(),
-            Self::Decode { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -775,17 +787,25 @@ mod tests {
     }
 
     #[test]
-    fn decode_names_the_path_and_leaves_the_cause_to_the_chain() {
+    fn decode_states_path_and_reason_and_has_no_source() {
         let error = crate::http::decode::<Vec<i64>>(br#"[1, "x"]"#).unwrap_err();
-        let Error::Decode { path, source } = &error else {
+        let Error::Decode { path, reason } = &error else {
             panic!("{error:?}");
         };
         assert_eq!(path, "[1]");
-        let cause = source.to_string();
+        assert_eq!(
+            *reason,
+            DecodeReason::InvalidType {
+                expected: crate::JsonKind::Integer,
+                found: crate::JsonKind::String,
+            }
+        );
         let top = error.to_string();
-        assert!(top.contains("`[1]`"), "{top}");
-        assert!(!top.contains(&cause), "{top}");
-        assert_eq!(alternate_chain(&error), format!("{top}: {cause}"));
+        assert!(
+            top.contains("at `[1]`: expected an integer, found a string;"),
+            "{top}"
+        );
+        assert!(std::error::Error::source(&error).is_none());
     }
 
     #[test]
