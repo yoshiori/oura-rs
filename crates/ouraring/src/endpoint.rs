@@ -1,0 +1,282 @@
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::{Client, DateRange, DateTimeRange, Error, Pages, Result};
+
+pub(crate) mod sealed {
+    /// Keeps [`Document`](super::Document) and [`Sample`](super::Sample)
+    /// implementable only inside this crate, so items can be added to them
+    /// without a breaking change.
+    pub trait Sealed {}
+}
+
+/// A model served by a date collection: listed by date range and fetched by
+/// document ID. Implemented by this crate's models only.
+pub trait Document: sealed::Sealed + DeserializeOwned + Send + 'static {
+    /// The collection name in the URL, such as `daily_sleep`.
+    const PATH: &'static str;
+}
+
+/// A model served by a datetime series such as heart rate: listed by time
+/// range, at most 30 days per request. Implemented by this crate's models only.
+pub trait Sample: sealed::Sealed + DeserializeOwned + Send + 'static {
+    /// The collection name in the URL, such as `heartrate`.
+    const PATH: &'static str;
+}
+
+/// A date collection such as daily sleep. Get one from a [`Client`] method
+/// such as [`Client::daily_sleep`].
+pub struct Collection<T> {
+    client: Client,
+    // `fn() -> T` keeps the handle `Send + Sync` whatever `T` is.
+    _model: PhantomData<fn() -> T>,
+}
+
+impl<T> Collection<T> {
+    pub(crate) fn new(client: Client) -> Self {
+        Self {
+            client,
+            _model: PhantomData,
+        }
+    }
+}
+
+impl<T: Document> Collection<T> {
+    /// Lists documents in a date range.
+    ///
+    /// The bounds are sent verbatim as `start_date` / `end_date`; with
+    /// neither (`..`), Oura returns the latest day.
+    pub fn list(&self, range: impl Into<DateRange>) -> Pages<T> {
+        Pages::new(
+            self.client.clone(),
+            self.client.typed_path(T::PATH),
+            vec![range.into().to_query()],
+        )
+    }
+
+    /// Fetches one document by its ID.
+    ///
+    /// Fails with [`Error::InvalidArgument`] without sending a request if
+    /// `id` contains characters other than ASCII letters, digits, `-`, `_`,
+    /// `.` and `~`.
+    pub async fn get(&self, id: &str) -> Result<T> {
+        validate_document_id(id)?;
+        let path = format!("{}/{}", self.client.typed_path(T::PATH), id);
+        self.client.get_json(&path, &[]).await
+    }
+}
+
+/// A datetime series such as heart rate. Get one from a [`Client`] method
+/// such as [`Client::heartrate`].
+pub struct Series<T> {
+    client: Client,
+    _model: PhantomData<fn() -> T>,
+}
+
+impl<T> Series<T> {
+    pub(crate) fn new(client: Client) -> Self {
+        Self {
+            client,
+            _model: PhantomData,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LatestResponse<T> {
+    data: Vec<T>,
+}
+
+impl<T: Sample> Series<T> {
+    /// Lists samples in `[start, end)`.
+    ///
+    /// The range is split into consecutive windows of at most 30 days, which
+    /// are requested in order. Adjacent windows share their boundary instant
+    /// (`[a, b]`, `[b, c]`) and nothing is deduplicated, so if Oura treats
+    /// both bounds as inclusive, a sample exactly on a boundary appears
+    /// twice. An empty or inverted range sends no request and yields nothing.
+    pub fn list(&self, range: impl Into<DateTimeRange>) -> Pages<T> {
+        Pages::new(
+            self.client.clone(),
+            self.client.typed_path(T::PATH),
+            range.into().window_queries(),
+        )
+    }
+
+    /// Fetches the most recent sample (`latest=true`), if there is one.
+    pub async fn latest(&self) -> Result<Option<T>> {
+        let query = [("latest".to_owned(), "true".to_owned())];
+        let response: LatestResponse<T> = self
+            .client
+            .get_json(&self.client.typed_path(T::PATH), &query)
+            .await?;
+        Ok(response.data.into_iter().next())
+    }
+}
+
+/// Untyped access to any endpoint. Get one from [`Client::raw`].
+///
+/// Paths are sent verbatim after the base URL: sandbox mode does **not**
+/// rewrite them, so pass `/v2/sandbox/usercollection/...` yourself when
+/// talking to the sandbox.
+#[derive(Clone)]
+pub struct Raw {
+    client: Client,
+}
+
+impl Raw {
+    pub(crate) fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    /// Sends `GET path?query` and returns the JSON body.
+    ///
+    /// `path` must start with `/`, such as `/v2/usercollection/personal_info`,
+    /// and contain only ASCII letters, digits and `/-_.~`; anything else is an
+    /// [`Error::InvalidArgument`] and sends no request.
+    ///
+    /// ```no_run
+    /// # async fn run() -> ouraring::Result<()> {
+    /// let client = ouraring::Client::sandbox();
+    /// let body = client
+    ///     .raw()
+    ///     .get("/v2/sandbox/usercollection/daily_sleep", &[("start_date", "2026-11-01")])
+    ///     .await?;
+    /// println!("{body}");
+    /// # Ok(()) }
+    /// ```
+    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value> {
+        validate_raw_path(path)?;
+        self.client.get_json(path, &owned_query(query)).await
+    }
+
+    /// Lists a collection, following `next_token`, yielding each element of
+    /// `data`. The same path rules as [`get`](Self::get) apply; a bad path is
+    /// returned by the first call on the returned [`Pages`].
+    pub fn list(&self, path: &str, query: &[(&str, &str)]) -> Pages<serde_json::Value> {
+        match validate_raw_path(path) {
+            Ok(()) => Pages::new(
+                self.client.clone(),
+                path.to_owned(),
+                vec![owned_query(query)],
+            ),
+            Err(error) => Pages::failed(self.client.clone(), error),
+        }
+    }
+}
+
+fn owned_query(query: &[(&str, &str)]) -> Vec<(String, String)> {
+    query
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+fn is_unreserved(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')
+}
+
+/// IDs become a path segment, so they are restricted to characters that need
+/// no escaping and cannot change which URL is requested.
+fn validate_document_id(id: &str) -> Result<()> {
+    if id.is_empty() || id == "." || id == ".." || !id.chars().all(is_unreserved) {
+        return Err(Error::invalid_argument(
+            "the document ID must be non-empty and contain only ASCII letters, digits, \
+             `-`, `_`, `.` and `~`; pass an `id` from a listed document",
+        ));
+    }
+    Ok(())
+}
+
+/// Raw paths are appended to the base URL, so anything that could change the
+/// host (such as `@`) or smuggle a query is rejected.
+fn validate_raw_path(path: &str) -> Result<()> {
+    if !path.starts_with('/') || !path.chars().all(|c| c == '/' || is_unreserved(c)) {
+        return Err(Error::invalid_argument(
+            "the raw path must start with `/` and contain only ASCII letters, digits and \
+             `/-_.~`, such as `/v2/usercollection/personal_info`; pass query parameters \
+             separately",
+        ));
+    }
+    Ok(())
+}
+
+impl<T> Clone for Collection<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.client.clone())
+    }
+}
+
+impl<T> Clone for Series<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.client.clone())
+    }
+}
+
+impl<T> fmt::Debug for Collection<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Collection")
+            .field("model", &std::any::type_name::<T>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> fmt::Debug for Series<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Series")
+            .field("model", &std::any::type_name::<T>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Raw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Raw").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_ids_are_allow_listed() {
+        for ok in [
+            "daily_sleep-1-2026-11-1",
+            "8f9a5221-639e-4a85-81cb-4065ef23f979",
+            "a.b~c",
+        ] {
+            assert!(validate_document_id(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", ".", "..", "a/b", "a?b", "a#b", "a%2F", "a b", "@evil", "é",
+        ] {
+            assert!(validate_document_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn raw_paths_are_allow_listed() {
+        for ok in [
+            "/v2/usercollection/personal_info",
+            "/v2/sandbox/usercollection/vO2_max",
+        ] {
+            assert!(validate_raw_path(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "v2/usercollection",
+            "@evil.example/v2",
+            "/v2?x=1",
+            "/v2#x",
+            "/v2/%2e%2e",
+            "/v2 x",
+            "//user@evil.example/",
+        ] {
+            assert!(validate_raw_path(bad).is_err(), "{bad}");
+        }
+    }
+}

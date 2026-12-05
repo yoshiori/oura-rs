@@ -1,0 +1,355 @@
+use std::time::Duration;
+
+/// A `Result` whose error is [`Error`].
+pub type Result<T> = std::result::Result<T, Error>;
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Everything that can go wrong when talking to the Oura API.
+///
+/// Every message states the cause and what to do about it. No error ever
+/// contains an access token or a response body that could hold health data.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// HTTP 401: the token was rejected, and the [`TokenSource`](crate::TokenSource)
+    /// did not supply a different one (or the retry with it was rejected too).
+    #[error(
+        "Oura rejected the access token (HTTP 401: {detail}): it is expired, revoked or \
+         invalid; obtain a new one (re-run the OAuth flow or refresh it)"
+    )]
+    #[non_exhaustive]
+    Unauthorized {
+        /// The `detail` message from Oura.
+        detail: String,
+    },
+
+    /// HTTP 403: the token is valid but may not read this data.
+    #[error(
+        "Oura refused access (HTTP 403: {detail}): the token lacks the scope for this data, \
+         or the user's Oura membership has expired; request the scope in the OAuth flow \
+         or ask the user to renew their membership"
+    )]
+    #[non_exhaustive]
+    Forbidden {
+        /// The `detail` message from Oura.
+        detail: String,
+    },
+
+    /// HTTP 404: no such document or endpoint.
+    #[error(
+        "Oura found nothing at this address (HTTP 404: {detail}): check the document ID \
+         and the endpoint path"
+    )]
+    #[non_exhaustive]
+    NotFound {
+        /// The `detail` message from Oura.
+        detail: String,
+    },
+
+    /// HTTP 400: the request parameters were rejected.
+    #[error(
+        "Oura rejected the request parameters (HTTP 400: {detail}); fix the parameters, \
+         for example keep datetime ranges within 30 days"
+    )]
+    #[non_exhaustive]
+    BadRequest {
+        /// The `detail` message from Oura.
+        detail: String,
+    },
+
+    /// HTTP 422: request validation failed.
+    #[error(
+        "Oura could not validate the request (HTTP 422: {}); fix the listed parameters",
+        format_issues(errors)
+    )]
+    #[non_exhaustive]
+    Validation {
+        /// The individual problems Oura reported.
+        errors: Vec<ValidationIssue>,
+    },
+
+    /// HTTP 429: a rate limit was hit and was not (or no longer) retried.
+    #[error(
+        "Oura rate limit exceeded (HTTP 429{}); wait before retrying, or use webhooks \
+         to need fewer requests",
+        format_rate_limit(*retry_after, tier.as_deref())
+    )]
+    #[non_exhaustive]
+    RateLimited {
+        /// How long Oura asked to wait (`Retry-After`).
+        retry_after: Option<Duration>,
+        /// The request ceiling for the window (`X-RateLimit-Limit`).
+        limit: Option<u64>,
+        /// The length of the rate-limit window (`X-RateLimit-Window`).
+        window: Option<Duration>,
+        /// When the window resets (`X-RateLimit-Reset`).
+        reset: Option<jiff::Timestamp>,
+        /// Which limit fired (`X-RateLimit-Tier`).
+        tier: Option<String>,
+    },
+
+    /// Any other non-success HTTP status.
+    #[error(
+        "Oura answered with unexpected HTTP status {status}; retry later, and report it \
+         if it persists (response starts with: {body:?})"
+    )]
+    #[non_exhaustive]
+    Api {
+        /// The HTTP status code.
+        status: u16,
+        /// The start of the response body (at most 1 KiB).
+        body: String,
+    },
+
+    /// The request could not be sent or the response could not be read.
+    #[error(
+        "could not reach the Oura API ({source}); check the network connection and \
+         the base URL, then retry"
+    )]
+    #[non_exhaustive]
+    Transport {
+        /// The underlying I/O or HTTP error.
+        source: BoxError,
+    },
+
+    /// A successful response did not match the expected type.
+    #[error(
+        "could not decode the Oura response at `{path}` ({source}); the API may have \
+         changed: please report it, and use `Client::raw` meanwhile"
+    )]
+    #[non_exhaustive]
+    Decode {
+        /// Where in the JSON document decoding failed, such as `data[3].timestamp`.
+        path: String,
+        /// The decoding error.
+        source: serde_json::Error,
+    },
+
+    /// The client configuration is invalid.
+    #[error("invalid client configuration: {message}")]
+    #[non_exhaustive]
+    InvalidConfig {
+        /// What is wrong and how to fix it.
+        message: String,
+    },
+
+    /// An argument passed to a request method is invalid.
+    #[error("invalid argument: {message}")]
+    #[non_exhaustive]
+    InvalidArgument {
+        /// What is wrong and how to fix it.
+        message: String,
+    },
+
+    /// The [`TokenSource`](crate::TokenSource) failed to produce a token.
+    #[error("the token source failed to provide an access token: {source}")]
+    #[non_exhaustive]
+    TokenSource {
+        /// The error raised by the token source.
+        source: BoxError,
+    },
+}
+
+impl Error {
+    /// Wraps a failure inside a user-supplied [`TokenSource`](crate::TokenSource).
+    ///
+    /// Use this from `TokenSource` implementations to report errors of your own.
+    pub fn token_source(source: impl Into<BoxError>) -> Self {
+        Self::TokenSource {
+            source: source.into(),
+        }
+    }
+
+    /// The HTTP status code, for errors that come from an HTTP response.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::BadRequest { .. } => Some(400),
+            Self::Unauthorized { .. } => Some(401),
+            Self::Forbidden { .. } => Some(403),
+            Self::NotFound { .. } => Some(404),
+            Self::Validation { .. } => Some(422),
+            Self::RateLimited { .. } => Some(429),
+            Self::Api { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// How long Oura asked to wait, for [`Error::RateLimited`].
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
+    /// Whether this is a [`Error::Transport`] error caused by a timeout.
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            Self::Transport { source } => source
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn transport(source: reqwest::Error) -> Self {
+        // Drop the URL: it carries query parameters such as dates, which is
+        // more than an error message needs.
+        Self::Transport {
+            source: Box::new(source.without_url()),
+        }
+    }
+
+    pub(crate) fn invalid_config(message: impl Into<String>) -> Self {
+        Self::InvalidConfig {
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
+        Self::InvalidArgument {
+            message: message.into(),
+        }
+    }
+}
+
+/// One problem in an HTTP 422 validation response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ValidationIssue {
+    /// The kind of problem, such as `missing` or `date_from_datetime_parsing`.
+    pub kind: String,
+    /// Where the problem is, such as `["query", "start_date"]`.
+    pub loc: Vec<String>,
+    /// A human-readable description.
+    pub msg: String,
+}
+
+fn format_issues(errors: &[ValidationIssue]) -> String {
+    if errors.is_empty() {
+        return "no details given".to_owned();
+    }
+    errors
+        .iter()
+        .map(|issue| format!("{}: {}", issue.loc.join("."), issue.msg))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn format_rate_limit(retry_after: Option<Duration>, tier: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(wait) = retry_after {
+        out.push_str(&format!(", retry after {}s", wait.as_secs()));
+    }
+    if let Some(tier) = tier {
+        out.push_str(&format!(", tier {tier}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn detail() -> String {
+        "some detail".to_owned()
+    }
+
+    #[test]
+    fn messages_state_cause_and_remedy() {
+        let cases: Vec<(Error, &[&str])> = vec![
+            (
+                Error::Unauthorized { detail: detail() },
+                &["401", "expired, revoked or invalid", "OAuth", "some detail"],
+            ),
+            (
+                Error::Forbidden { detail: detail() },
+                &["403", "scope", "membership", "some detail"],
+            ),
+            (
+                Error::NotFound { detail: detail() },
+                &["404", "document ID", "some detail"],
+            ),
+            (
+                Error::BadRequest { detail: detail() },
+                &["400", "fix the parameters", "some detail"],
+            ),
+            (
+                Error::Validation {
+                    errors: vec![ValidationIssue {
+                        kind: "missing".into(),
+                        loc: vec!["query".into(), "start_date".into()],
+                        msg: "Field required".into(),
+                    }],
+                },
+                &["422", "query.start_date: Field required"],
+            ),
+            (
+                Error::RateLimited {
+                    retry_after: Some(Duration::from_secs(30)),
+                    limit: None,
+                    window: None,
+                    reset: None,
+                    tier: Some("token".into()),
+                },
+                &["429", "retry after 30s", "tier token", "wait"],
+            ),
+            (
+                Error::Api {
+                    status: 503,
+                    body: "unavailable".into(),
+                },
+                &["503", "retry later", "unavailable"],
+            ),
+            (
+                Error::invalid_config("no token; call access_token()"),
+                &["configuration", "access_token()"],
+            ),
+            (
+                Error::token_source("disk on fire"),
+                &["token source", "disk on fire"],
+            ),
+        ];
+        for (error, needles) in cases {
+            let message = error.to_string();
+            for needle in needles {
+                assert!(message.contains(needle), "{message:?} lacks {needle:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn status_and_retry_after() {
+        assert_eq!(Error::Unauthorized { detail: detail() }.status(), Some(401));
+        assert_eq!(Error::Forbidden { detail: detail() }.status(), Some(403));
+        assert_eq!(Error::NotFound { detail: detail() }.status(), Some(404));
+        assert_eq!(Error::BadRequest { detail: detail() }.status(), Some(400));
+        assert_eq!(Error::Validation { errors: vec![] }.status(), Some(422));
+        assert_eq!(
+            Error::Api {
+                status: 502,
+                body: String::new()
+            }
+            .status(),
+            Some(502)
+        );
+        assert_eq!(Error::invalid_config("x").status(), None);
+        let limited = Error::RateLimited {
+            retry_after: Some(Duration::from_secs(5)),
+            limit: None,
+            window: None,
+            reset: None,
+            tier: None,
+        };
+        assert_eq!(limited.status(), Some(429));
+        assert_eq!(limited.retry_after(), Some(Duration::from_secs(5)));
+        assert_eq!(Error::NotFound { detail: detail() }.retry_after(), None);
+    }
+
+    #[test]
+    fn error_is_send_sync_static() {
+        fn assert_bounds<T: Send + Sync + 'static>() {}
+        assert_bounds::<Error>();
+    }
+}

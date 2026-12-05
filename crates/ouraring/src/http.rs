@@ -1,0 +1,296 @@
+//! The request pipeline shared by every endpoint.
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::{Client, Error, Result, ValidationIssue};
+
+/// Error bodies are kept only up to this size: enough for any API message,
+/// small enough not to bloat errors with a misbehaving proxy's HTML page.
+const MAX_ERROR_BODY_BYTES: usize = 1024;
+
+impl Client {
+    /// Sends `GET {base_url}{path}?{query}` and decodes a successful JSON body.
+    ///
+    /// Steps: get a token, send it as a bearer token; on 401 ask the token
+    /// source to renew once and retry; on 429 sleep for `Retry-After` and
+    /// retry as the retry policy allows; map other failures to [`Error`];
+    /// decode.
+    pub(crate) async fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+    ) -> Result<T> {
+        let response = self.send(path, query).await?;
+        let body = response.bytes().await.map_err(Error::transport)?;
+        decode(&body)
+    }
+
+    async fn send(&self, path: &str, query: &[(String, String)]) -> Result<reqwest::Response> {
+        let inner = &self.inner;
+        let url = format!("{}{}", inner.base_url, path);
+        let mut token = inner.tokens.access_token().await?;
+        let mut renewed = false;
+        let mut rate_limit_retries = 0;
+        loop {
+            let response = inner
+                .http
+                .get(&url)
+                .query(query)
+                .bearer_auth(token.expose_secret())
+                .send()
+                .await
+                .map_err(Error::transport)?;
+            let status = response.status();
+            if status.is_success() {
+                return Ok(response);
+            }
+            if status == StatusCode::UNAUTHORIZED && !renewed {
+                renewed = true;
+                match inner.tokens.renew(&token).await? {
+                    Some(new_token) if new_token != token => {
+                        token = new_token;
+                        continue;
+                    }
+                    _ => return Err(error_from_response(response).await),
+                }
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let error = rate_limited(response.headers());
+                let wait = inner
+                    .retry
+                    .wait_before_retry(rate_limit_retries, error.retry_after());
+                if let Some(wait) = wait {
+                    rate_limit_retries += 1;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                return Err(error);
+            }
+            return Err(error_from_response(response).await);
+        }
+    }
+}
+
+/// Decodes JSON, reporting where in the document it failed but never the
+/// document itself (it is health data).
+pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|e| {
+        let path = e.path().to_string();
+        Error::Decode {
+            path,
+            source: e.into_inner(),
+        }
+    })?;
+    deserializer.end().map_err(|source| Error::Decode {
+        path: ".".to_owned(),
+        source,
+    })?;
+    Ok(value)
+}
+
+fn header<T: FromStr>(headers: &HeaderMap, name: &str) -> Option<T> {
+    headers.get(name)?.to_str().ok()?.trim().parse().ok()
+}
+
+fn rate_limited(headers: &HeaderMap) -> Error {
+    Error::RateLimited {
+        retry_after: header(headers, "retry-after").map(Duration::from_secs),
+        limit: header(headers, "x-ratelimit-limit"),
+        window: header(headers, "x-ratelimit-window").map(Duration::from_secs),
+        reset: header(headers, "x-ratelimit-reset")
+            .and_then(|secs: i64| jiff::Timestamp::from_second(secs).ok()),
+        tier: header(headers, "x-ratelimit-tier"),
+    }
+}
+
+async fn error_from_response(response: reqwest::Response) -> Error {
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return rate_limited(response.headers());
+    }
+    match response.bytes().await {
+        Ok(body) => error_from_body(status.as_u16(), &body),
+        Err(e) => Error::transport(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DetailBody {
+    detail: String,
+}
+
+#[derive(Deserialize)]
+struct ValidationBody {
+    detail: Vec<RawValidationIssue>,
+}
+
+#[derive(Deserialize)]
+struct RawValidationIssue {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    loc: Vec<serde_json::Value>,
+    #[serde(default)]
+    msg: String,
+}
+
+fn error_from_body(status: u16, body: &[u8]) -> Error {
+    if status == 422 {
+        return match serde_json::from_slice::<ValidationBody>(body) {
+            Ok(parsed) => Error::Validation {
+                errors: parsed.detail.into_iter().map(validation_issue).collect(),
+            },
+            Err(_) => Error::Api {
+                status,
+                body: truncated(body),
+            },
+        };
+    }
+    let detail = || match serde_json::from_slice::<DetailBody>(body) {
+        Ok(parsed) => parsed.detail,
+        Err(_) if body.is_empty() => "no details given".to_owned(),
+        Err(_) => truncated(body),
+    };
+    match status {
+        400 => Error::BadRequest { detail: detail() },
+        401 => Error::Unauthorized { detail: detail() },
+        403 => Error::Forbidden { detail: detail() },
+        404 => Error::NotFound { detail: detail() },
+        _ => Error::Api {
+            status,
+            body: truncated(body),
+        },
+    }
+}
+
+fn validation_issue(raw: RawValidationIssue) -> ValidationIssue {
+    ValidationIssue {
+        kind: raw.kind,
+        loc: raw
+            .loc
+            .into_iter()
+            .map(|part| match part {
+                serde_json::Value::String(s) => s,
+                other => other.to_string(),
+            })
+            .collect(),
+        msg: raw.msg,
+    }
+}
+
+fn truncated(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    if text.len() <= MAX_ERROR_BODY_BYTES {
+        return text.into_owned();
+    }
+    let mut end = MAX_ERROR_BODY_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_bodies_map_to_variants() {
+        let body = br#"{"detail":"nope"}"#;
+        assert!(
+            matches!(error_from_body(400, body), Error::BadRequest { detail } if detail == "nope")
+        );
+        assert!(
+            matches!(error_from_body(401, body), Error::Unauthorized { detail } if detail == "nope")
+        );
+        assert!(
+            matches!(error_from_body(403, body), Error::Forbidden { detail } if detail == "nope")
+        );
+        assert!(
+            matches!(error_from_body(404, body), Error::NotFound { detail } if detail == "nope")
+        );
+        assert!(matches!(
+            error_from_body(500, body),
+            Error::Api { status: 500, .. }
+        ));
+    }
+
+    #[test]
+    fn non_json_detail_falls_back_to_body_text() {
+        assert!(matches!(
+            error_from_body(404, b"Not Found"),
+            Error::NotFound { detail } if detail == "Not Found"
+        ));
+        assert!(matches!(
+            error_from_body(404, b""),
+            Error::NotFound { detail } if detail == "no details given"
+        ));
+    }
+
+    #[test]
+    fn validation_body_is_parsed() {
+        let body = br#"{"detail":[{"type":"missing","loc":["query",0,"start_date"],"msg":"Field required","input":null,"ctx":{}}]}"#;
+        let Error::Validation { errors } = error_from_body(422, body) else {
+            panic!("not a validation error");
+        };
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].kind, "missing");
+        assert_eq!(errors[0].loc, ["query", "0", "start_date"]);
+        assert_eq!(errors[0].msg, "Field required");
+    }
+
+    #[test]
+    fn long_bodies_are_truncated_on_a_char_boundary() {
+        let body = "é".repeat(MAX_ERROR_BODY_BYTES);
+        let Error::Api { body, .. } = error_from_body(502, body.as_bytes()) else {
+            panic!("not an api error");
+        };
+        assert!(body.len() <= MAX_ERROR_BODY_BYTES + '…'.len_utf8());
+        assert!(body.ends_with('…'));
+    }
+
+    #[test]
+    fn rate_limit_headers_are_parsed() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", "7".parse().unwrap());
+        headers.insert("x-ratelimit-limit", "5000".parse().unwrap());
+        headers.insert("x-ratelimit-window", "300".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1798761600".parse().unwrap());
+        headers.insert("x-ratelimit-tier", "token".parse().unwrap());
+        let Error::RateLimited {
+            retry_after,
+            limit,
+            window,
+            reset,
+            tier,
+        } = rate_limited(&headers)
+        else {
+            panic!("not rate limited");
+        };
+        assert_eq!(retry_after, Some(Duration::from_secs(7)));
+        assert_eq!(limit, Some(5000));
+        assert_eq!(window, Some(Duration::from_secs(300)));
+        assert_eq!(
+            reset,
+            Some(jiff::Timestamp::from_second(1_798_761_600).unwrap())
+        );
+        assert_eq!(tier.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn unparseable_retry_after_is_none() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "retry-after",
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(rate_limited(&headers).retry_after(), None);
+    }
+}
