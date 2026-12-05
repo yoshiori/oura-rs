@@ -19,6 +19,12 @@ until its first release.
   `value.as_str()`; build enums with `X::from("...")` instead of
   `X::Unknown("...".into())`; compare `x.as_str() == "new_value"` instead of
   matching `Unknown(s) if s == "new_value"`.
+- `ouraring`: `oauth::App::new` and `webhook::Admin::new` take the client
+  secret as a `ClientSecret` instead of `impl Into<String>`, so swapping it with
+  the client ID (which puts the secret into the browser's authorization URL)
+  no longer compiles. Migration: wrap it, `App::new(id,
+  ClientSecret::new(secret), redirect_uri)`; `ClientSecret` is now also
+  exported from the crate root.
 
 ### Added
 

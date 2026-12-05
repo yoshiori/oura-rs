@@ -8,10 +8,12 @@
 //! headers), never with a user's access token.
 //!
 //! ```no_run
+//! use ouraring::ClientSecret;
 //! use ouraring::webhook::{Admin, CreateSubscription, DataType, Operation};
 //!
 //! # async fn run() -> ouraring::Result<()> {
-//! let admin = Admin::new("my-client-id", "my-client-secret").with_user_agent("my-app/1.0");
+//! let admin = Admin::new("my-client-id", ClientSecret::new("my-client-secret"))
+//!     .with_user_agent("my-app/1.0");
 //! let subscription = admin
 //!     .create(&CreateSubscription::new(
 //!         "https://example.com/oura-webhook",

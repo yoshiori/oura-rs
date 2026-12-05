@@ -48,10 +48,25 @@ pub struct Admin {
 impl Admin {
     /// Uses the credentials of an application registered at
     /// <https://cloud.ouraring.com/oauth/applications>.
-    pub fn new(client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+    ///
+    /// The secret is a [`ClientSecret`], not a string, so that it cannot be
+    /// swapped with the client ID by accident:
+    ///
+    /// ```
+    /// use ouraring::ClientSecret;
+    /// use ouraring::webhook::Admin;
+    ///
+    /// let admin = Admin::new("my-client-id", ClientSecret::new("my-client-secret"));
+    /// # let _ = admin;
+    /// ```
+    ///
+    /// ```compile_fail
+    /// let admin = ouraring::webhook::Admin::new("my-client-id", "my-client-secret");
+    /// ```
+    pub fn new(client_id: impl Into<String>, client_secret: ClientSecret) -> Self {
         Self {
             client_id: client_id.into(),
-            client_secret: ClientSecret::new(client_secret),
+            client_secret,
             user_agent: DEFAULT_USER_AGENT.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             base_url: DEFAULT_BASE_URL.to_owned(),
@@ -257,7 +272,7 @@ mod tests {
 
     #[test]
     fn debug_redacts_the_client_secret() {
-        let admin = Admin::new("my-client", "very-secret-client");
+        let admin = Admin::new("my-client", ClientSecret::new("very-secret-client"));
         let debug = format!("{admin:?}");
         assert!(!debug.contains("very-secret-client"), "{debug}");
         assert!(debug.contains("my-client"), "{debug}");
@@ -267,14 +282,17 @@ mod tests {
     fn secret_header_is_marked_sensitive() {
         // Sensitive values are hidden from hyper's `Debug` and never indexed
         // by HTTP/2 header compression.
-        let (_, client_id, client_secret) = Admin::new("id", "secret").prepare().unwrap();
+        let (_, client_id, client_secret) = Admin::new("id", ClientSecret::new("secret"))
+            .prepare()
+            .unwrap();
         assert!(client_secret.is_sensitive());
         assert!(!client_id.is_sensitive());
     }
 
     #[test]
     fn base_url_is_validated_and_normalized() {
-        let admin = Admin::new("id", "secret").with_base_url("http://127.0.0.1:8080/proxy/");
+        let admin = Admin::new("id", ClientSecret::new("secret"))
+            .with_base_url("http://127.0.0.1:8080/proxy/");
         assert_eq!(admin.base_url, "http://127.0.0.1:8080/proxy");
         assert!(admin.prepare().is_ok());
         for bad in [
@@ -284,14 +302,14 @@ mod tests {
             "https://user:pw@api.ouraring.com",
             "https://api.ouraring.com/?x=1",
         ] {
-            let err = Admin::new("id", "secret")
+            let err = Admin::new("id", ClientSecret::new("secret"))
                 .with_base_url(bad)
                 .prepare()
                 .unwrap_err();
             assert!(matches!(err, Error::InvalidConfig { .. }), "{bad}: {err:?}");
             assert!(err.to_string().contains("base URL"), "{err}");
         }
-        let fixed = Admin::new("id", "secret")
+        let fixed = Admin::new("id", ClientSecret::new("secret"))
             .with_base_url("nope")
             .with_base_url(DEFAULT_BASE_URL);
         assert!(fixed.prepare().is_ok());
@@ -305,13 +323,15 @@ mod tests {
             ("bad\nid", "secret", "client ID is not a valid"),
             ("id", "very-secret\nvalue", "client secret is not a valid"),
         ] {
-            let err = Admin::new(id, secret).prepare().unwrap_err();
+            let err = Admin::new(id, ClientSecret::new(secret))
+                .prepare()
+                .unwrap_err();
             assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
             let message = err.to_string();
             assert!(message.contains(needle), "{message}");
             assert!(!message.contains("very-secret"), "{message}");
         }
-        let err = Admin::new("id", "secret")
+        let err = Admin::new("id", ClientSecret::new("secret"))
             .with_user_agent("bad\nagent")
             .prepare()
             .unwrap_err();

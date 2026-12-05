@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use ouraring::Error;
 use ouraring::webhook::{
     Admin, CreateSubscription, DataType, Operation, Subscription, UpdateSubscription,
 };
+use ouraring::{ClientSecret, Error};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -18,7 +18,7 @@ const USER_AGENT: &str = "webhook-test/1.0";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn admin(server: &MockServer) -> Admin {
-    Admin::new(CLIENT_ID, CLIENT_SECRET)
+    Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET))
         .with_user_agent(USER_AGENT)
         .with_timeout(TEST_TIMEOUT)
         .with_base_url(&server.uri())
@@ -368,7 +368,7 @@ async fn invalid_ids_send_no_request() {
 #[tokio::test]
 async fn invalid_base_url_is_a_config_error_without_a_request() {
     let server = MockServer::start().await;
-    let admin = Admin::new(CLIENT_ID, CLIENT_SECRET)
+    let admin = Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET))
         .with_timeout(TEST_TIMEOUT)
         .with_base_url(&format!("{}?x=1", server.uri()));
 
@@ -396,7 +396,7 @@ async fn base_url_path_prefix_is_kept() {
 
 #[test]
 fn debug_shows_no_secret() {
-    let admin = Admin::new(CLIENT_ID, CLIENT_SECRET);
+    let admin = Admin::new(CLIENT_ID, ClientSecret::new(CLIENT_SECRET));
     let create = CreateSubscription::new(
         "https://example.com/hook",
         "very-secret-verification",

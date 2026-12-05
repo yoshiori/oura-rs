@@ -63,14 +63,14 @@ impl fmt::Display for CliError {
 mod tests {
     use super::*;
 
-    use ouraring::TokenSource as _;
     use ouraring::oauth::{App, MemoryTokenStore, RefreshingTokenSource};
+    use ouraring::{ClientSecret, TokenSource as _};
 
     /// `ouraring::Error` variants cannot be built outside the library, so get
     /// one the way the CLI does: from a call with nothing logged in.
     fn reauth_required() -> ouraring::Error {
         let source = RefreshingTokenSource::new(
-            App::new("id", "secret", "http://localhost/cb"),
+            App::new("id", ClientSecret::new("secret"), "http://localhost/cb"),
             MemoryTokenStore::new(),
         );
         tokio::runtime::Builder::new_current_thread()

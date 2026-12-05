@@ -51,14 +51,38 @@ pub struct App {
 impl App {
     /// Describes a registered application. `redirect_uri` must be one of the
     /// redirect URIs registered for it, character for character.
+    ///
+    /// The secret is a [`ClientSecret`], not a string, so that it cannot be
+    /// swapped with the client ID or the redirect URI by accident (both end
+    /// up in the authorization URL the browser opens):
+    ///
+    /// ```
+    /// use ouraring::ClientSecret;
+    /// use ouraring::oauth::App;
+    ///
+    /// let app = App::new(
+    ///     "my-client-id",
+    ///     ClientSecret::new("my-client-secret"),
+    ///     "http://localhost:8080/callback",
+    /// );
+    /// # let _ = app;
+    /// ```
+    ///
+    /// ```compile_fail
+    /// let app = ouraring::oauth::App::new(
+    ///     "my-client-id",
+    ///     "my-client-secret",
+    ///     "http://localhost:8080/callback",
+    /// );
+    /// ```
     pub fn new(
         client_id: impl Into<String>,
-        client_secret: impl Into<String>,
+        client_secret: ClientSecret,
         redirect_uri: impl Into<String>,
     ) -> Self {
         Self {
             client_id: client_id.into(),
-            client_secret: ClientSecret::new(client_secret),
+            client_secret,
             redirect_uri: redirect_uri.into(),
             user_agent: DEFAULT_USER_AGENT.to_owned(),
             timeout: DEFAULT_TIMEOUT,
@@ -370,7 +394,7 @@ mod tests {
     fn app() -> App {
         App::new(
             "my-client",
-            "client-secret-value",
+            ClientSecret::new("client-secret-value"),
             "http://localhost:8080/callback",
         )
     }
@@ -481,11 +505,13 @@ mod tests {
             .authorize(Scope::ALL)
             .unwrap_err();
         assert!(matches!(err, Error::InvalidConfig { .. }), "{err:?}");
-        let err = App::new("", "s", "http://localhost/cb")
+        let err = App::new("", ClientSecret::new("s"), "http://localhost/cb")
             .authorize(Scope::ALL)
             .unwrap_err();
         assert!(err.to_string().contains("client ID"), "{err}");
-        let err = App::new("id", "s", " ").authorize(Scope::ALL).unwrap_err();
+        let err = App::new("id", ClientSecret::new("s"), " ")
+            .authorize(Scope::ALL)
+            .unwrap_err();
         assert!(err.to_string().contains("redirect URI"), "{err}");
     }
 

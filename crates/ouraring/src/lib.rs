@@ -119,7 +119,7 @@ mod retry;
 mod unknown;
 pub mod webhook;
 
-pub use auth::{AccessToken, StaticToken, TokenSource};
+pub use auth::{AccessToken, ClientSecret, StaticToken, TokenSource};
 pub use client::{Client, ClientBuilder};
 pub use endpoint::{
     Collection, Document, ENDPOINTS, EndpointInfo, EndpointKind, Listing, Raw, Record, Sample,
@@ -177,7 +177,7 @@ mod send_sync {
         assert_send(&client.ring_configuration().get("id"));
         assert_send(&client.ring_configuration().list().all());
         assert_send(&client.personal_info());
-        let admin = webhook::Admin::new("id", "secret");
+        let admin = webhook::Admin::new("id", ClientSecret::new("secret"));
         assert_send(&admin.list());
         assert_send(&admin.delete("id"));
     }

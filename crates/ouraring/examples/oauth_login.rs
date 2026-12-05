@@ -13,11 +13,11 @@
 use std::io::{self, BufRead as _, Write as _};
 use std::path::PathBuf;
 
-use ouraring::Client;
 use ouraring::jiff::{Timestamp, tz::TimeZone};
 use ouraring::oauth::{
     App, FileTokenStore, RefreshingTokenSource, Scope, TokenStore, parse_redirect,
 };
+use ouraring::{Client, ClientSecret};
 
 const USER_AGENT: &str = concat!("ouraring-example/", env!("CARGO_PKG_VERSION"));
 
@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into();
     let app = App::new(
         env("OURA_CLIENT_ID")?,
-        env("OURA_CLIENT_SECRET")?,
+        ClientSecret::new(env("OURA_CLIENT_SECRET")?),
         env("OURA_REDIRECT_URI")?,
     )
     .with_user_agent(USER_AGENT);

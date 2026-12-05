@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use super::*;
 use crate::Client;
-use crate::auth::RefreshToken;
+use crate::auth::{ClientSecret, RefreshToken};
 use crate::oauth::{FileTokenStore, MemoryTokenStore};
 
 const TOKEN_PATH: &str = "/oauth/token";
@@ -53,7 +53,12 @@ impl FakeClock {
 
 fn app(server: &MockServer) -> App {
     let uri = server.uri();
-    App::new("client-id", "client-secret", "http://localhost/cb").with_endpoints(
+    App::new(
+        "client-id",
+        ClientSecret::new("client-secret"),
+        "http://localhost/cb",
+    )
+    .with_endpoints(
         &format!("{uri}/oauth/authorize"),
         &format!("{uri}{TOKEN_PATH}"),
         &format!("{uri}/oauth/revoke"),
@@ -591,7 +596,11 @@ async fn client_renews_once_after_a_401_and_retries() {
 #[test]
 fn debug_has_no_secrets() {
     let source = RefreshingTokenSource::new(
-        App::new("client-id", "client-secret-value", "http://localhost/cb"),
+        App::new(
+            "client-id",
+            ClientSecret::new("client-secret-value"),
+            "http://localhost/cb",
+        ),
         MemoryTokenStore::with_tokens(tokens("access-secret", Some("refresh-secret"), None)),
     );
     let debug = format!("{source:?}");
