@@ -1,0 +1,57 @@
+//! `list`, `get` and `raw`: fetch JSON and print it.
+
+use std::io::Write;
+
+use ouraring::Client;
+
+use crate::error::CliError;
+use crate::output::{self, Flow};
+use crate::plan::{ListPlan, Query};
+
+/// Prints each listed document as a JSON line, flushing after every page so
+/// that output streams while later pages are fetched.
+pub async fn list(client: &Client, plan: &ListPlan, out: &mut dyn Write) -> Result<(), CliError> {
+    match plan {
+        ListPlan::Single { path } => {
+            let value = client.raw().get(path, &[]).await?;
+            let _ = output::write_line(out, &value)?;
+            let _ = output::flush(out)?;
+        }
+        ListPlan::Pages { path, queries } => {
+            for query in queries {
+                let mut pages = client.raw().list(path, &borrowed(query));
+                while let Some(page) = pages.next_page().await? {
+                    for item in page.items() {
+                        if output::write_line(out, item)? == Flow::Closed {
+                            return Ok(());
+                        }
+                    }
+                    if output::flush(out)? == Flow::Closed {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prints the JSON at `path`.
+pub async fn get(
+    client: &Client,
+    path: &str,
+    query: &Query,
+    out: &mut dyn Write,
+    pretty: bool,
+) -> Result<(), CliError> {
+    let value = client.raw().get(path, &borrowed(query)).await?;
+    let _ = output::write_document(out, &value, pretty)?;
+    Ok(())
+}
+
+fn borrowed(query: &Query) -> Vec<(&str, &str)> {
+    query
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect()
+}
