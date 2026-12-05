@@ -8,8 +8,8 @@ use crate::models::{DailySleep, HeartRate};
 use crate::{Error, Result, RetryPolicy};
 
 const DEFAULT_BASE_URL: &str = "https://api.ouraring.com";
-const DEFAULT_USER_AGENT: &str = concat!("ouraring/", env!("CARGO_PKG_VERSION"));
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_USER_AGENT: &str = concat!("ouraring/", env!("CARGO_PKG_VERSION"));
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const COLLECTION_PREFIX: &str = "/v2/usercollection";
 const SANDBOX_COLLECTION_PREFIX: &str = "/v2/sandbox/usercollection";
 /// Oura's sandbox accepts any non-empty bearer token.
@@ -242,28 +242,34 @@ impl fmt::Debug for ClientBuilder {
 }
 
 fn validate_base_url(base_url: &str) -> Result<String> {
-    let invalid = |why: &str| {
+    let url = parse_http_url(base_url).map_err(|why| {
         Error::invalid_config(format!(
             "base URL {base_url:?} {why}; pass an http(s) origin such as https://api.ouraring.com"
         ))
-    };
-    let url = reqwest::Url::parse(base_url).map_err(|_| invalid("is not a valid URL"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(invalid("must use http or https"));
-    }
-    if url.host_str().is_none() {
-        return Err(invalid("has no host"));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid("must not contain credentials"));
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid("must not have a query or fragment"));
-    }
+    })?;
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn validate_user_agent(user_agent: &str) -> Result<()> {
+/// Parses an absolute http(s) URL with a host and no credentials, query or
+/// fragment; the error says what is wrong with it.
+pub(crate) fn parse_http_url(raw: &str) -> std::result::Result<reqwest::Url, &'static str> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "is not a valid URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("must use http or https");
+    }
+    if url.host_str().is_none() {
+        return Err("has no host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("must not contain credentials");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("must not have a query or fragment");
+    }
+    Ok(url)
+}
+
+pub(crate) fn validate_user_agent(user_agent: &str) -> Result<()> {
     if user_agent.trim().is_empty() {
         return Err(Error::invalid_config(
             "the user agent is empty; Oura requires one, such as `my-app/1.0`",

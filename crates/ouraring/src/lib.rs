@@ -44,6 +44,8 @@
 //!   retried according to the [`RetryPolicy`].
 //! - Response types in [`models`] keep unknown fields and enum values instead
 //!   of failing on them.
+//! - [`oauth`] runs the OAuth2 login, stores the tokens and refreshes them
+//!   ([`oauth::RefreshingTokenSource`]).
 //!
 //! Requests need a Tokio runtime.
 
@@ -53,6 +55,7 @@ mod endpoint;
 mod error;
 mod http;
 pub mod models;
+pub mod oauth;
 mod offset_datetime;
 mod pages;
 mod range;
