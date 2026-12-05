@@ -118,13 +118,25 @@ impl DateTimeRange {
         self.end
     }
 
-    pub(crate) fn window_queries(self) -> Vec<Vec<(String, String)>> {
+    /// The consecutive windows of at most 30 days that
+    /// [`Series::list`](crate::Series::list) requests for this range, in
+    /// order.
+    ///
+    /// Adjacent windows share their boundary instant (`[a, b]`, `[b, c]`). An
+    /// empty or inverted range has no windows. Useful to list a series
+    /// through [`Raw::list`](crate::Raw::list), which sends one range per call.
+    pub fn windows(self) -> impl Iterator<Item = DateTimeRange> {
         split_windows(self.start, self.end, MAX_SERIES_WINDOW)
             .into_iter()
-            .map(|(start, end)| {
+            .map(|(start, end)| DateTimeRange::new(start, end))
+    }
+
+    pub(crate) fn window_queries(self) -> Vec<Vec<(String, String)>> {
+        self.windows()
+            .map(|window| {
                 vec![
-                    ("start_datetime".to_owned(), start.to_string()),
-                    ("end_datetime".to_owned(), end.to_string()),
+                    ("start_datetime".to_owned(), window.start.to_string()),
+                    ("end_datetime".to_owned(), window.end.to_string()),
                 ]
             })
             .collect()
@@ -242,6 +254,22 @@ mod tests {
                 ("end_datetime".to_owned(), "2026-11-02T00:00:00Z".to_owned()),
             ]]
         );
+    }
+
+    #[test]
+    fn windows_are_the_ranges_series_list_requests() {
+        let start = ts("2026-01-01T00:00:00Z");
+        let middle = start.checked_add(day(30)).unwrap();
+        let end = start.checked_add(day(45)).unwrap();
+        let range = DateTimeRange::new(start, end);
+        assert_eq!(
+            range.windows().collect::<Vec<_>>(),
+            vec![
+                DateTimeRange::new(start, middle),
+                DateTimeRange::new(middle, end)
+            ]
+        );
+        assert_eq!(DateTimeRange::new(end, start).windows().count(), 0);
     }
 
     #[test]
