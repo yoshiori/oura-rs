@@ -1,0 +1,11 @@
+{
+  "data": [
+    {"timestamp": "2026-11-01T00:00:00+00:00", "timestamp_unix": 1793491200000, "bpm": 52, "source": "awake"},
+    {"timestamp": "2026-11-01T00:05:00+00:00", "timestamp_unix": 1793491500000, "bpm": 141, "source": "workout"},
+    {"timestamp": "2026-11-01T00:10:00+00:00", "timestamp_unix": 1793491800000, "bpm": 58, "source": "rest"},
+    {"timestamp": "2026-11-01T00:15:00+00:00", "timestamp_unix": 1793492100000, "bpm": 48, "source": "sleep"},
+    {"timestamp": "2026-11-01T00:20:00+00:00", "timestamp_unix": 1793492400000, "bpm": 66, "source": "live"},
+    {"timestamp": "2026-11-01T00:25:00+00:00", "timestamp_unix": 1793492700000, "bpm": 61, "source": "session"}
+  ],
+  "next_token": null
+}

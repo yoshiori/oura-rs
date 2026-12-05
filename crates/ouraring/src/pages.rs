@@ -1,0 +1,182 @@
+use std::collections::VecDeque;
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::{Client, Error, Result};
+
+type Query = Vec<(String, String)>;
+
+/// A lazily fetched, paginated list.
+///
+/// Nothing is requested until you call a method. Use
+/// [`next`](Self::next) to walk item by item, [`next_page`](Self::next_page)
+/// to get one HTTP response at a time, or [`all`](Self::all) to collect
+/// everything. Pages are fetched in order by following Oura's `next_token`;
+/// a [datetime series](crate::Series) also walks its 30-day windows in order.
+///
+/// The methods can be mixed freely and never skip or repeat an item: if
+/// `next` has buffered the rest of a page, `next_page` first returns those
+/// buffered items as a page of their own, without an HTTP request.
+///
+/// After an HTTP or decoding error, calling again retries the same request.
+/// If Oura answers with the same `next_token` that was just sent, the pager
+/// returns [`Error::InvalidResponse`] instead of requesting that page forever,
+/// and is finished afterwards.
+pub struct Pages<T> {
+    client: Client,
+    path: String,
+    /// Base queries still to be paged through, one per window.
+    windows: VecDeque<Query>,
+    /// The window being paged through, if any.
+    current: Option<Query>,
+    next_token: Option<String>,
+    buffer: VecDeque<T>,
+    /// An error detected before any request (such as an invalid path),
+    /// returned by the first call.
+    pending_error: Option<Error>,
+}
+
+/// One response of a paginated list.
+#[derive(Debug, Clone)]
+pub struct Page<T> {
+    items: Vec<T>,
+    next_token: Option<String>,
+}
+
+impl<T> Page<T> {
+    /// The items in this page. May be empty even if more pages follow.
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    /// Consumes the page, returning its items.
+    pub fn into_items(self) -> Vec<T> {
+        self.items
+    }
+
+    /// The `next_token` Oura returned with this page, if another page of the
+    /// same window follows.
+    pub fn next_token(&self) -> Option<&str> {
+        self.next_token.as_deref()
+    }
+}
+
+#[derive(Deserialize)]
+struct ListResponse<T> {
+    data: Vec<T>,
+    next_token: Option<String>,
+}
+
+impl<T> Pages<T> {
+    pub(crate) fn new(client: Client, path: String, windows: Vec<Query>) -> Self {
+        Self {
+            client,
+            path,
+            windows: windows.into(),
+            current: None,
+            next_token: None,
+            buffer: VecDeque::new(),
+            pending_error: None,
+        }
+    }
+
+    fn finish(&mut self) {
+        self.windows.clear();
+        self.current = None;
+        self.next_token = None;
+    }
+
+    pub(crate) fn failed(client: Client, error: Error) -> Self {
+        let mut pages = Self::new(client, String::new(), Vec::new());
+        pages.pending_error = Some(error);
+        pages
+    }
+}
+
+impl<T: DeserializeOwned> Pages<T> {
+    /// Returns the next page, or `None` when the list is exhausted.
+    ///
+    /// Normally this is one HTTP request. If [`next`](Self::next) has
+    /// buffered items, they are returned first as a page without a request;
+    /// its [`next_token`](Page::next_token) is the token of the page that
+    /// will be requested next, if any.
+    pub async fn next_page(&mut self) -> Result<Option<Page<T>>> {
+        if let Some(error) = self.pending_error.take() {
+            return Err(error);
+        }
+        if !self.buffer.is_empty() {
+            return Ok(Some(Page {
+                items: self.buffer.drain(..).collect(),
+                next_token: self.next_token.clone(),
+            }));
+        }
+        let mut query = match &self.current {
+            Some(query) => query.clone(),
+            None => match self.windows.pop_front() {
+                Some(query) => {
+                    self.current = Some(query.clone());
+                    query
+                }
+                None => return Ok(None),
+            },
+        };
+        if let Some(token) = &self.next_token {
+            query.push(("next_token".to_owned(), token.clone()));
+        }
+        let response: ListResponse<T> = self.client.get_json(&self.path, &query).await?;
+        let next_token = response.next_token.filter(|token| !token.is_empty());
+        if next_token.is_some() && next_token == self.next_token {
+            self.finish();
+            return Err(Error::InvalidResponse {
+                message: "Oura returned the same pagination token that was just sent, so \
+                          paging was stopped to avoid an endless loop; retry later, and \
+                          report it if it persists"
+                    .to_owned(),
+            });
+        }
+        self.next_token = next_token;
+        if self.next_token.is_none() {
+            self.current = None;
+        }
+        Ok(Some(Page {
+            items: response.data,
+            next_token: self.next_token.clone(),
+        }))
+    }
+
+    /// Returns the next item, fetching pages as needed, or `None` when the
+    /// list is exhausted.
+    pub async fn next(&mut self) -> Result<Option<T>> {
+        loop {
+            if let Some(item) = self.buffer.pop_front() {
+                return Ok(Some(item));
+            }
+            match self.next_page().await? {
+                Some(page) => self.buffer.extend(page.items),
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// Fetches every remaining page and returns all items in order.
+    pub async fn all(mut self) -> Result<Vec<T>> {
+        let mut items: Vec<T> = self.buffer.drain(..).collect();
+        while let Some(page) = self.next_page().await? {
+            items.extend(page.items);
+        }
+        Ok(items)
+    }
+}
+
+impl<T> fmt::Debug for Pages<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pages")
+            .field("path", &self.path)
+            .field("remaining_windows", &self.windows.len())
+            .field("has_next_token", &self.next_token.is_some())
+            .field("buffered", &self.buffer.len())
+            .finish_non_exhaustive()
+    }
+}
