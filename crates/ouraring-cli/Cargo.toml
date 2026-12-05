@@ -1,0 +1,21 @@
+[package]
+name = "ouraring-cli"
+description = "Command-line client for the Oura Ring API v2"
+readme = "README.md"
+keywords = ["oura", "ouraring", "health", "cli"]
+categories = ["command-line-utilities"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ouraring"
+path = "src/main.rs"
+# The bin shares its name with the `ouraring` lib, so documenting both would
+# write to the same target/doc/ouraring/ directory (rust-lang/cargo#6313).
+doc = false
+
+[lints]
+workspace = true
