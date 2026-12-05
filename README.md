@@ -18,17 +18,30 @@ Work in progress, not yet published on crates.io.
 
 ## Planned usage
 
-The library API does not exist yet. This sketch shows the intended shape and will change:
+Not published yet; the API may still change before 1.0. Only `daily_sleep`,
+`heartrate` and untyped `raw` access exist so far.
 
 ```rust,ignore
+use jiff::civil::date;
 use ouraring::Client;
 
-let client = Client::new(token_source);
-let mut pages = client.daily_sleep().list(start_date..=end_date);
-while let Some(day) = pages.next().await? {
+// Oura's sandbox serves fake data and needs no token.
+let client = Client::sandbox();
+// For real data: Client::builder().access_token(token).user_agent("my-app/1.0").build()?
+
+let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 7));
+while let Some(day) = days.next().await? {
     println!("{} {:?}", day.day, day.score);
 }
-let me = client.personal_info().await?;
+
+let start = "2026-11-01T00:00:00Z".parse()?;
+let end = "2026-12-01T00:00:00Z".parse()?;
+let samples = client.heartrate().list(start..end).all().await?;
+
+let body = client
+    .raw()
+    .get("/v2/sandbox/usercollection/daily_sleep", &[("start_date", "2026-11-01")])
+    .await?;
 ```
 
 ## Building and testing
