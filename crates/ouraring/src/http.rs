@@ -57,7 +57,9 @@ impl Client {
                         continue;
                     }
                     _ => {
-                        return Err(error_from_response(response, CredentialKind::AccessToken).await);
+                        return Err(
+                            error_from_response(response, CredentialKind::AccessToken).await
+                        );
                     }
                 }
             }

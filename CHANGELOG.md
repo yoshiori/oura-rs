@@ -47,6 +47,15 @@ until its first release.
   advice for that kind instead of both. Migration: code that builds these
   variants or matches them exhaustively adds the field or `..`; code that
   matched the old combined message text should match `credentials` instead.
+- `ouraring`: no error message appears twice when the chain is printed (as
+  `anyhow`'s `{:#}` does). `Transport`, `TokenSource` and `TokenStore` name the
+  wrapped error's message in `Display`, and `source()` now continues with that
+  error's own source instead of returning it; `Decode`'s `Display` names only
+  the JSON path, and the serde message moved to `source()` alone. `Display`
+  texts are documented as not part of the stable API. Migration: to inspect
+  the wrapped error itself, match the variant's `source` field instead of
+  calling `source()`; print the chain (`{:#}` in `anyhow`) to see the serde
+  message of a `Decode` error.
 
 ### Added
 

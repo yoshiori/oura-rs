@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::Duration;
 
 /// A `Result` whose error is [`Error`].
@@ -9,7 +10,24 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// Every message states the cause and what to do about it. No error ever
 /// contains an access token or a response body that could hold health data.
-#[derive(Debug, thiserror::Error)]
+///
+/// The `Display` texts are for people and are not part of the stable API:
+/// they may change in any release. Branch on the variants and their fields
+/// instead ([`ReauthReason`], [`OAuthErrorCode`], [`CredentialKind`],
+/// [`status`](Self::status)).
+///
+/// # Error chain
+///
+/// [`Transport`](Self::Transport), [`TokenSource`](Self::TokenSource) and
+/// [`TokenStore`](Self::TokenStore) wrap another error. Their `Display`
+/// names that error's own message, so the text is useful by itself, and
+/// [`source`](std::error::Error::source) continues with *that error's*
+/// source. Walking the chain (as `anyhow`'s `{:#}` does) therefore prints
+/// every message exactly once. The wrapped error itself is in the variant's
+/// `source` field; the concrete type behind `Transport`'s `source` is
+/// unspecified. [`Decode`](Self::Decode) names only the JSON path and
+/// returns the decoding error from `source`.
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
     /// HTTP 401. From a [`Client`](crate::Client): the access token was
@@ -17,7 +35,6 @@ pub enum Error {
     /// different one (or the retry with it was rejected too). From
     /// [`webhook::Admin`](crate::webhook::Admin): the client ID or secret was
     /// missing or rejected. `credentials` says which.
-    #[error("{}", unauthorized_message(detail, *credentials))]
     #[non_exhaustive]
     Unauthorized {
         /// The `detail` message from Oura.
@@ -30,7 +47,6 @@ pub enum Error {
     /// not read this data. From [`webhook::Admin`](crate::webhook::Admin):
     /// Oura's spec documents 403 for a subscription ID that does not exist.
     /// `credentials` says which.
-    #[error("{}", forbidden_message(detail, *credentials))]
     #[non_exhaustive]
     Forbidden {
         /// The `detail` message from Oura.
@@ -40,10 +56,6 @@ pub enum Error {
     },
 
     /// HTTP 404: no such document or endpoint.
-    #[error(
-        "Oura found nothing at this address (HTTP 404: {detail}): check the document ID \
-         and the endpoint path"
-    )]
     #[non_exhaustive]
     NotFound {
         /// The `detail` message from Oura.
@@ -51,10 +63,6 @@ pub enum Error {
     },
 
     /// HTTP 400: the request parameters were rejected.
-    #[error(
-        "Oura rejected the request parameters (HTTP 400: {detail}); fix the parameters, \
-         for example keep datetime ranges within 30 days"
-    )]
     #[non_exhaustive]
     BadRequest {
         /// The `detail` message from Oura.
@@ -62,10 +70,6 @@ pub enum Error {
     },
 
     /// HTTP 422: request validation failed.
-    #[error(
-        "Oura could not validate the request (HTTP 422: {}); fix the listed parameters",
-        format_issues(errors)
-    )]
     #[non_exhaustive]
     Validation {
         /// The individual problems Oura reported.
@@ -73,11 +77,6 @@ pub enum Error {
     },
 
     /// HTTP 429: a rate limit was hit and was not (or no longer) retried.
-    #[error(
-        "Oura rate limit exceeded (HTTP 429{}); wait before retrying, or use webhooks \
-         to need fewer requests",
-        format_rate_limit(*retry_after, tier.as_deref())
-    )]
     #[non_exhaustive]
     RateLimited {
         /// How long Oura asked to wait (`Retry-After`).
@@ -93,10 +92,6 @@ pub enum Error {
     },
 
     /// Any other non-success HTTP status.
-    #[error(
-        "Oura answered with unexpected HTTP status {status}; retry later, and report it \
-         if it persists (response starts with: {body:?})"
-    )]
     #[non_exhaustive]
     Api {
         /// The HTTP status code.
@@ -106,21 +101,13 @@ pub enum Error {
     },
 
     /// The request could not be sent or the response could not be read.
-    #[error(
-        "could not reach the Oura API ({source}); check the network connection and \
-         the base URL, then retry"
-    )]
     #[non_exhaustive]
     Transport {
-        /// The underlying I/O or HTTP error.
+        /// The underlying I/O or HTTP error. Its concrete type is unspecified.
         source: BoxError,
     },
 
     /// A successful response did not match the expected type.
-    #[error(
-        "could not decode the Oura response at `{path}` ({source}); the API may have \
-         changed: please report it, and use `Client::raw` meanwhile"
-    )]
     #[non_exhaustive]
     Decode {
         /// Where in the JSON document decoding failed, such as `data[3].timestamp`.
@@ -131,7 +118,6 @@ pub enum Error {
 
     /// A successful response broke the API's protocol, such as a list that
     /// repeated the pagination token it was sent.
-    #[error("invalid response from Oura: {message}")]
     #[non_exhaustive]
     InvalidResponse {
         /// What was wrong and what to do about it.
@@ -139,7 +125,6 @@ pub enum Error {
     },
 
     /// The client configuration is invalid.
-    #[error("invalid client configuration: {message}")]
     #[non_exhaustive]
     InvalidConfig {
         /// What is wrong and how to fix it.
@@ -147,7 +132,6 @@ pub enum Error {
     },
 
     /// An argument passed to a request method is invalid.
-    #[error("invalid argument: {message}")]
     #[non_exhaustive]
     InvalidArgument {
         /// What is wrong and how to fix it.
@@ -155,7 +139,6 @@ pub enum Error {
     },
 
     /// The [`TokenSource`](crate::TokenSource) failed to produce a token.
-    #[error("the token source failed to provide an access token: {source}")]
     #[non_exhaustive]
     TokenSource {
         /// The error raised by the token source.
@@ -165,11 +148,6 @@ pub enum Error {
     /// Oura's OAuth server refused a request (token exchange, refresh or
     /// revocation), or the authorization redirect carried an `error` (for
     /// example `access_denied` when the user declined).
-    #[error(
-        "Oura's OAuth server refused the request ({error}{}); check the application's \
-         client ID, client secret and redirect URI, or run the login flow again",
-        format_description(description.as_deref())
-    )]
     #[non_exhaustive]
     OAuth {
         /// The OAuth error code, such as `invalid_grant` or `access_denied`;
@@ -181,10 +159,6 @@ pub enum Error {
 
     /// The stored login cannot be used any more: nothing is stored, there is
     /// no refresh token, or Oura rejected the refresh token.
-    #[error(
-        "the Oura login has to be renewed ({message}); run the OAuth login flow again \
-         (authorize, then exchange the code) and store the new tokens"
-    )]
     #[non_exhaustive]
     ReauthRequired {
         /// Why the stored tokens cannot be used.
@@ -195,21 +169,111 @@ pub enum Error {
 
     /// The `state` of an authorization redirect differs from the one the
     /// login was started with (see [`oauth::parse_redirect`](crate::oauth::parse_redirect)).
-    #[error(
-        "the OAuth redirect's `state` does not match this login attempt: the redirect may \
-         be forged or belong to an older attempt; start the login flow again and use the \
-         redirect that follows it"
-    )]
     #[non_exhaustive]
     StateMismatch {},
 
     /// A [`TokenStore`](crate::oauth::TokenStore) could not load or save tokens.
-    #[error("the token store failed: {source}")]
     #[non_exhaustive]
     TokenStore {
         /// The error raised by the store; it names the file and what to do.
         source: BoxError,
     },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unauthorized {
+                detail,
+                credentials,
+            } => f.write_str(&unauthorized_message(detail, *credentials)),
+            Self::Forbidden {
+                detail,
+                credentials,
+            } => f.write_str(&forbidden_message(detail, *credentials)),
+            Self::NotFound { detail } => write!(
+                f,
+                "Oura found nothing at this address (HTTP 404: {detail}): check the document \
+                 ID and the endpoint path"
+            ),
+            Self::BadRequest { detail } => write!(
+                f,
+                "Oura rejected the request parameters (HTTP 400: {detail}); fix the \
+                 parameters, for example keep datetime ranges within 30 days"
+            ),
+            Self::Validation { errors } => write!(
+                f,
+                "Oura could not validate the request (HTTP 422: {}); fix the listed parameters",
+                format_issues(errors)
+            ),
+            Self::RateLimited {
+                retry_after, tier, ..
+            } => write!(
+                f,
+                "Oura rate limit exceeded (HTTP 429{}); wait before retrying, or use webhooks \
+                 to need fewer requests",
+                format_rate_limit(*retry_after, tier.as_deref())
+            ),
+            Self::Api { status, body } => write!(
+                f,
+                "Oura answered with unexpected HTTP status {status}; retry later, and report \
+                 it if it persists (response starts with: {body:?})"
+            ),
+            // `{source}` is the wrapped error's own message only; its causes
+            // follow through `Error::source`.
+            Self::Transport { source } => write!(
+                f,
+                "could not reach the Oura API ({source}); check the network connection and \
+                 the base URL, then retry"
+            ),
+            Self::Decode { path, .. } => write!(
+                f,
+                "could not decode the Oura response at `{path}`; the API may have changed: \
+                 please report it, and use `Client::raw` meanwhile"
+            ),
+            Self::InvalidResponse { message } => {
+                write!(f, "invalid response from Oura: {message}")
+            }
+            Self::InvalidConfig { message } => {
+                write!(f, "invalid client configuration: {message}")
+            }
+            Self::InvalidArgument { message } => write!(f, "invalid argument: {message}"),
+            Self::TokenSource { source } => write!(
+                f,
+                "the token source failed to provide an access token: {source}"
+            ),
+            Self::OAuth { error, description } => write!(
+                f,
+                "Oura's OAuth server refused the request ({error}{}); check the application's \
+                 client ID, client secret and redirect URI, or run the login flow again",
+                format_description(description.as_deref())
+            ),
+            Self::ReauthRequired { message, .. } => write!(
+                f,
+                "the Oura login has to be renewed ({message}); run the OAuth login flow again \
+                 (authorize, then exchange the code) and store the new tokens"
+            ),
+            Self::StateMismatch {} => f.write_str(
+                "the OAuth redirect's `state` does not match this login attempt: the redirect \
+                 may be forged or belong to an older attempt; start the login flow again and \
+                 use the redirect that follows it",
+            ),
+            Self::TokenStore { source } => write!(f, "the token store failed: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            // Display already names the wrapped error; continue below it.
+            Self::Transport { source }
+            | Self::TokenSource { source }
+            | Self::TokenStore { source } => source.source(),
+            Self::Decode { source, .. } => Some(source),
+            _ => None,
+        }
+    }
 }
 
 impl Error {
@@ -629,6 +693,86 @@ mod tests {
         assert_eq!(limited.status(), Some(429));
         assert_eq!(limited.retry_after(), Some(Duration::from_secs(5)));
         assert_eq!(Error::NotFound { detail: detail() }.retry_after(), None);
+    }
+
+    /// An error with a message and an optional cause.
+    #[derive(Debug)]
+    struct Level {
+        message: &'static str,
+        cause: Option<Box<Level>>,
+    }
+
+    impl fmt::Display for Level {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for Level {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.cause
+                .as_deref()
+                .map(|cause| cause as &(dyn std::error::Error + 'static))
+        }
+    }
+
+    fn three_levels() -> Level {
+        Level {
+            message: "level-one",
+            cause: Some(Box::new(Level {
+                message: "level-two",
+                cause: Some(Box::new(Level {
+                    message: "level-three",
+                    cause: None,
+                })),
+            })),
+        }
+    }
+
+    /// What `anyhow`'s `{:#}` prints: every message of the chain, joined by
+    /// `": "`.
+    fn alternate_chain(error: &dyn std::error::Error) -> String {
+        let mut out = error.to_string();
+        let mut next = error.source();
+        while let Some(cause) = next {
+            out.push_str(": ");
+            out.push_str(&cause.to_string());
+            next = cause.source();
+        }
+        out
+    }
+
+    #[test]
+    fn wrapped_errors_print_each_message_of_the_chain_once() {
+        for error in [
+            Error::Transport {
+                source: Box::new(three_levels()),
+            },
+            Error::token_source(three_levels()),
+            Error::token_store(three_levels()),
+        ] {
+            let top = error.to_string();
+            assert!(top.contains("level-one"), "useful on its own: {top}");
+            assert!(!top.contains("level-two"), "{top}");
+            let chain = alternate_chain(&error);
+            for message in ["level-one", "level-two", "level-three"] {
+                assert_eq!(chain.matches(message).count(), 1, "{chain}");
+            }
+        }
+    }
+
+    #[test]
+    fn decode_names_the_path_and_leaves_the_cause_to_the_chain() {
+        let error = crate::http::decode::<Vec<i64>>(br#"[1, "x"]"#).unwrap_err();
+        let Error::Decode { path, source } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(path, "[1]");
+        let cause = source.to_string();
+        let top = error.to_string();
+        assert!(top.contains("`[1]`"), "{top}");
+        assert!(!top.contains(&cause), "{top}");
+        assert_eq!(alternate_chain(&error), format!("{top}: {cause}"));
     }
 
     #[test]
