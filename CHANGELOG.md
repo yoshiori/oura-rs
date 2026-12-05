@@ -24,3 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The first endpoints: `daily_sleep` (`DailySleep`, `SleepContributors`) and
     `heartrate` (`HeartRate`, `HeartRateSource`). Models keep unknown fields and
     enum values.
+- `ouraring::oauth`: OAuth2 login and token management.
+  - `App` for a registered application: `authorize` (random `state`, PKCE
+    `S256`), `exchange_code`, `refresh`, `revoke`; `parse_redirect` checks the
+    `state` and extracts the code; `Scope`.
+  - `TokenSet` (stable, flat JSON shape), the `TokenStore` trait with a
+    cross-process `lock` hook, `MemoryTokenStore`, and `FileTokenStore`
+    (atomic writes, mode 0600, sidecar file lock).
+  - `RefreshingTokenSource`: refreshes at most once at a time, across
+    processes sharing a store, and saves Oura's single-use refresh tokens
+    before using them.
+  - Secret types `RefreshToken`, `ClientSecret`, `PkceVerifier` with redacted `Debug`.
+  - New errors: `Error::OAuth`, `Error::ReauthRequired`, `Error::StateMismatch`,
+    `Error::TokenStore` (with `Error::token_store`).
+  - The `oauth_login` example.

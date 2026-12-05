@@ -44,6 +44,22 @@ let body = client
     .await?;
 ```
 
+## Authentication
+
+Real data needs an OAuth2 login. Register an application at
+<https://cloud.ouraring.com/oauth/applications>, then use `ouraring::oauth`:
+`App::authorize` gives the login URL, `parse_redirect` and `App::exchange_code`
+turn the redirect into tokens, a `FileTokenStore` keeps them (mode 0600), and a
+`RefreshingTokenSource` hands them to the `Client` and refreshes them. Oura's
+refresh tokens are single-use, so new tokens are always saved before use, and
+processes sharing a token file refresh one at a time. See the module
+documentation and `crates/ouraring/examples/oauth_login.rs`:
+
+```sh
+export OURA_CLIENT_ID=... OURA_CLIENT_SECRET=... OURA_REDIRECT_URI=http://localhost:8080/callback
+cargo run -p ouraring --example oauth_login -- ~/.config/ouraring-example/tokens.json
+```
+
 ## Building and testing
 
 ```sh
