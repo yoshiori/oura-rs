@@ -3,8 +3,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::auth::{DynTokenSource, StaticToken, TokenSource};
-use crate::endpoint::{Collection, Raw, Series};
-use crate::models::{DailySleep, HeartRate};
+use crate::endpoint::{Collection, Listing, Raw, Series};
+use crate::models::{
+    DailyActivity, DailyCardiovascularAge, DailyReadiness, DailyResilience, DailySleep, DailySpo2,
+    DailyStress, EnhancedTag, HeartRate, PersonalInfo, RestModePeriod, RingBatteryLevel,
+    RingConfiguration, Session, Sleep, SleepTime, Tag, Vo2Max, Workout,
+};
 use crate::{Error, Result, RetryPolicy};
 
 const DEFAULT_BASE_URL: &str = "https://api.ouraring.com";
@@ -44,7 +48,8 @@ impl Client {
     /// A client for Oura's sandbox, which serves fake data and needs no token.
     ///
     /// Typed endpoints use the `/v2/sandbox/usercollection` prefix. The
-    /// sandbox has no `personal_info` and never paginates.
+    /// sandbox never paginates and has no `personal_info`, so
+    /// [`personal_info`](Self::personal_info) fails without a request.
     ///
     /// # Panics
     ///
@@ -58,14 +63,112 @@ impl Client {
             .expect("the default sandbox configuration is valid; only TLS initialization can fail")
     }
 
+    /// Daily activity: steps, calories, MET and the activity score
+    /// (`daily_activity`).
+    pub fn daily_activity(&self) -> Collection<DailyActivity> {
+        Collection::new(self.clone())
+    }
+
+    /// Daily cardiovascular age (`daily_cardiovascular_age`).
+    pub fn daily_cardiovascular_age(&self) -> Collection<DailyCardiovascularAge> {
+        Collection::new(self.clone())
+    }
+
+    /// Daily readiness scores (`daily_readiness`).
+    pub fn daily_readiness(&self) -> Collection<DailyReadiness> {
+        Collection::new(self.clone())
+    }
+
+    /// Daily resilience (`daily_resilience`).
+    pub fn daily_resilience(&self) -> Collection<DailyResilience> {
+        Collection::new(self.clone())
+    }
+
     /// Daily sleep scores (`daily_sleep`).
     pub fn daily_sleep(&self) -> Collection<DailySleep> {
+        Collection::new(self.clone())
+    }
+
+    /// Daily SpO2, blood oxygen saturation (`daily_spo2`).
+    pub fn daily_spo2(&self) -> Collection<DailySpo2> {
+        Collection::new(self.clone())
+    }
+
+    /// Daily stress (`daily_stress`).
+    pub fn daily_stress(&self) -> Collection<DailyStress> {
+        Collection::new(self.clone())
+    }
+
+    /// Tags added in the Oura app (`enhanced_tag`).
+    pub fn enhanced_tag(&self) -> Collection<EnhancedTag> {
         Collection::new(self.clone())
     }
 
     /// Heart rate samples (`heartrate`).
     pub fn heartrate(&self) -> Series<HeartRate> {
         Series::new(self.clone())
+    }
+
+    /// Fetches the user's personal information (`personal_info`).
+    ///
+    /// Fails with [`Error::InvalidArgument`] without sending a request in
+    /// sandbox mode: the sandbox has no `personal_info` endpoint.
+    pub async fn personal_info(&self) -> Result<PersonalInfo> {
+        if self.is_sandbox() {
+            return Err(Error::invalid_argument(
+                "the Oura sandbox has no personal_info endpoint; use a client with a real \
+                 access token (not sandbox mode) to read personal information",
+            ));
+        }
+        self.get_json(&format!("{COLLECTION_PREFIX}/personal_info"), &[])
+            .await
+    }
+
+    /// Rest mode periods (`rest_mode_period`).
+    pub fn rest_mode_period(&self) -> Collection<RestModePeriod> {
+        Collection::new(self.clone())
+    }
+
+    /// Ring battery level samples (`ring_battery_level`).
+    pub fn ring_battery_level(&self) -> Series<RingBatteryLevel> {
+        Series::new(self.clone())
+    }
+
+    /// The user's rings: color, design, hardware and firmware
+    /// (`ring_configuration`).
+    pub fn ring_configuration(&self) -> Listing<RingConfiguration> {
+        Listing::new(self.clone())
+    }
+
+    /// Sessions, called Moments in the Oura app: meditation, breathing and
+    /// so on (`session`).
+    pub fn session(&self) -> Collection<Session> {
+        Collection::new(self.clone())
+    }
+
+    /// Sleep periods with their details; a day can have several (`sleep`).
+    pub fn sleep(&self) -> Collection<Sleep> {
+        Collection::new(self.clone())
+    }
+
+    /// Recommended bedtimes (`sleep_time`).
+    pub fn sleep_time(&self) -> Collection<SleepTime> {
+        Collection::new(self.clone())
+    }
+
+    /// Notes with tags added in the Oura app (`tag`).
+    pub fn tag(&self) -> Collection<Tag> {
+        Collection::new(self.clone())
+    }
+
+    /// VO2 max estimates (`vO2_max`).
+    pub fn vo2_max(&self) -> Collection<Vo2Max> {
+        Collection::new(self.clone())
+    }
+
+    /// Workouts (`workout`).
+    pub fn workout(&self) -> Collection<Workout> {
+        Collection::new(self.clone())
     }
 
     /// Untyped access to any endpoint, returning `serde_json::Value`.
@@ -75,6 +178,10 @@ impl Client {
 
     pub(crate) fn typed_path(&self, path: &str) -> String {
         format!("{}/{}", self.inner.collection_prefix, path)
+    }
+
+    fn is_sandbox(&self) -> bool {
+        self.inner.collection_prefix == SANDBOX_COLLECTION_PREFIX
     }
 }
 

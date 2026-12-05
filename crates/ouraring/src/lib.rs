@@ -37,7 +37,8 @@
 //! - [`Client`] issues requests. Endpoint methods return cheap handles:
 //!   [`Collection`] for date collections (list by date, get by ID),
 //!   [`Series`] for datetime series (list by time range, split into 30-day
-//!   windows), and [`Raw`] for untyped JSON access to any path.
+//!   windows), [`Listing`] for collections listed without a range (list,
+//!   get by ID), and [`Raw`] for untyped JSON access to any path.
 //! - Lists are [`Pages`]: fetched lazily, following Oura's `next_token`.
 //! - Every failure is an [`Error`] whose message says what to do. HTTP 401
 //!   gives the [`TokenSource`] one chance to renew the token; HTTP 429 is
@@ -46,6 +47,35 @@
 //!   of failing on them.
 //!
 //! Requests need a Tokio runtime.
+//!
+//! # Endpoints
+//!
+//! Every endpoint under `/v2/usercollection` of Oura's API (spec 1.43) has a
+//! typed method; [`ENDPOINTS`] lists them for tools that work by name.
+//!
+//! | `Client` method | Path | Handle | Model |
+//! |---|---|---|---|
+//! | [`daily_activity`](Client::daily_activity) | `daily_activity` | [`Collection`] | [`DailyActivity`](models::DailyActivity) |
+//! | [`daily_cardiovascular_age`](Client::daily_cardiovascular_age) | `daily_cardiovascular_age` | [`Collection`] | [`DailyCardiovascularAge`](models::DailyCardiovascularAge) |
+//! | [`daily_readiness`](Client::daily_readiness) | `daily_readiness` | [`Collection`] | [`DailyReadiness`](models::DailyReadiness) |
+//! | [`daily_resilience`](Client::daily_resilience) | `daily_resilience` | [`Collection`] | [`DailyResilience`](models::DailyResilience) |
+//! | [`daily_sleep`](Client::daily_sleep) | `daily_sleep` | [`Collection`] | [`DailySleep`](models::DailySleep) |
+//! | [`daily_spo2`](Client::daily_spo2) | `daily_spo2` | [`Collection`] | [`DailySpo2`](models::DailySpo2) |
+//! | [`daily_stress`](Client::daily_stress) | `daily_stress` | [`Collection`] | [`DailyStress`](models::DailyStress) |
+//! | [`enhanced_tag`](Client::enhanced_tag) | `enhanced_tag` | [`Collection`] | [`EnhancedTag`](models::EnhancedTag) |
+//! | [`heartrate`](Client::heartrate) | `heartrate` | [`Series`] | [`HeartRate`](models::HeartRate) |
+//! | [`personal_info`](Client::personal_info) | `personal_info` | (fetched directly) | [`PersonalInfo`](models::PersonalInfo) |
+//! | [`rest_mode_period`](Client::rest_mode_period) | `rest_mode_period` | [`Collection`] | [`RestModePeriod`](models::RestModePeriod) |
+//! | [`ring_battery_level`](Client::ring_battery_level) | `ring_battery_level` | [`Series`] | [`RingBatteryLevel`](models::RingBatteryLevel) |
+//! | [`ring_configuration`](Client::ring_configuration) | `ring_configuration` | [`Listing`] | [`RingConfiguration`](models::RingConfiguration) |
+//! | [`session`](Client::session) | `session` | [`Collection`] | [`Session`](models::Session) |
+//! | [`sleep`](Client::sleep) | `sleep` | [`Collection`] | [`Sleep`](models::Sleep) |
+//! | [`sleep_time`](Client::sleep_time) | `sleep_time` | [`Collection`] | [`SleepTime`](models::SleepTime) |
+//! | [`tag`](Client::tag) | `tag` | [`Collection`] | [`Tag`](models::Tag) |
+//! | [`vo2_max`](Client::vo2_max) | `vO2_max` | [`Collection`] | [`Vo2Max`](models::Vo2Max) |
+//! | [`workout`](Client::workout) | `workout` | [`Collection`] | [`Workout`](models::Workout) |
+//!
+//! Webhook subscriptions are not covered yet.
 
 mod auth;
 mod client;
@@ -60,7 +90,10 @@ mod retry;
 
 pub use auth::{AccessToken, StaticToken, TokenSource};
 pub use client::{Client, ClientBuilder};
-pub use endpoint::{Collection, Document, Raw, Sample, Series};
+pub use endpoint::{
+    Collection, Document, ENDPOINTS, EndpointInfo, EndpointKind, Listing, Raw, Record, Sample,
+    Series,
+};
 pub use error::{Error, Result, ValidationIssue};
 pub use offset_datetime::{OffsetDateTime, ParseOffsetDateTimeError};
 pub use pages::{Page, Pages};
@@ -74,7 +107,7 @@ pub use jiff;
 #[cfg(test)]
 mod send_sync {
     use super::*;
-    use crate::models::{DailySleep, HeartRate};
+    use crate::models::{DailySleep, HeartRate, RingConfiguration};
 
     fn assert_send<T: Send>(_: &T) {}
     fn assert_send_sync<T: Send + Sync + 'static>() {}
@@ -84,6 +117,7 @@ mod send_sync {
         assert_send_sync::<Client>();
         assert_send_sync::<Collection<DailySleep>>();
         assert_send_sync::<Series<HeartRate>>();
+        assert_send_sync::<Listing<RingConfiguration>>();
         assert_send_sync::<Raw>();
         assert_send_sync::<Pages<DailySleep>>();
         assert_send_sync::<Error>();
@@ -101,5 +135,8 @@ mod send_sync {
         assert_send(&client.heartrate().latest());
         assert_send(&client.raw().get("/v2", &[]));
         assert_send(&sleep.list(..).all());
+        assert_send(&client.ring_configuration().get("id"));
+        assert_send(&client.ring_configuration().list().all());
+        assert_send(&client.personal_info());
     }
 }
