@@ -31,6 +31,12 @@ const DIR_MODE: u32 = 0o700;
 ///   SMB): keep the file on a local disk.
 ///
 /// Use one file per Oura application and user.
+///
+/// # Panics
+///
+/// The file is read and written on Tokio's blocking thread pool, so polling
+/// [`load`](TokenStore::load), [`save`](TokenStore::save) or
+/// [`lock`](TokenStore::lock) outside a Tokio 1.x runtime panics.
 #[derive(Clone)]
 pub struct FileTokenStore {
     path: PathBuf,

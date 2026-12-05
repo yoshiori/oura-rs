@@ -25,7 +25,13 @@ const SANDBOX_TOKEN: &str = "sandbox";
 /// be sent to and shared between tasks. Build one with [`Client::builder`],
 /// or use [`Client::sandbox`] for Oura's fake-data sandbox.
 ///
-/// Requests need a Tokio runtime.
+/// Building a `Client` needs no runtime, but its requests need a Tokio 1.x
+/// runtime with IO and time enabled.
+///
+/// # Panics
+///
+/// Polling a request future panics outside a Tokio 1.x runtime, and inside
+/// one that lacks the IO or the time driver.
 #[derive(Clone)]
 pub struct Client {
     pub(crate) inner: Arc<Inner>,

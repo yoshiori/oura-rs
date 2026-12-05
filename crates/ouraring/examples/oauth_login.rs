@@ -1,4 +1,4 @@
-//! Logs in to Oura with OAuth2, saves the tokens, and lists yesterday's daily
+//! Logs in to Oura with OAuth2, saves the tokens, and lists recent daily
 //! sleep through a refreshing token source.
 //!
 //! ```sh
@@ -58,17 +58,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .token_source(RefreshingTokenSource::new(app, store))
         .user_agent(USER_AGENT)
         .build()?;
-    let yesterday = TimeZone::UTC
-        .to_datetime(Timestamp::now())
-        .date()
-        .yesterday()?;
-    let days = client
-        .daily_sleep()
-        .list(yesterday..=yesterday)
-        .all()
-        .await?;
+    let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
+    let yesterday = today.yesterday()?;
+    // The range is sent as start_date / end_date unchanged. Oura's sandbox
+    // excludes the end_date day and production is unverified, so ending at
+    // today includes yesterday either way (and today too, if Oura has it).
+    let days = client.daily_sleep().list(yesterday..=today).all().await?;
     if days.is_empty() {
-        println!("No daily sleep for {yesterday} (UTC) yet.");
+        println!("No daily sleep since {yesterday} (UTC) yet.");
     }
     for day in days {
         println!("{}: sleep score {:?}", day.day, day.score);

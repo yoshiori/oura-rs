@@ -29,6 +29,11 @@ const REVOKE_URL: &str = "https://api.ouraring.com/oauth/revoke";
 /// [`Error::InvalidConfig`].
 ///
 /// `Debug` redacts the client secret. Cloning is cheap enough to do per login.
+///
+/// # Panics
+///
+/// Polling the future of a request (`exchange_code`, `refresh`, `revoke`)
+/// outside a Tokio 1.x runtime panics.
 #[derive(Clone)]
 pub struct App {
     client_id: String,
