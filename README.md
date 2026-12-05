@@ -7,7 +7,15 @@ This is an unofficial project and is not affiliated with Oura Health Oy.
 
 ## Status
 
-Work in progress, not yet published on crates.io.
+[![crates.io](https://img.shields.io/crates/v/ouraring.svg)](https://crates.io/crates/ouraring)
+[![docs.rs](https://docs.rs/ouraring/badge.svg)](https://docs.rs/ouraring)
+
+Releases of the library go to crates.io as `ouraring`, starting with 0.1.0;
+the badges show the latest published version. 0.x: the API may change before 1.0,
+and the models were checked against Oura's OpenAPI spec 1.43 and its sandbox,
+not yet against production data. See the
+[known limitations](crates/ouraring#known-limitations-of-01).
+The command-line tool `ouraring-cli` is not published yet.
 
 ## Crates
 
@@ -19,7 +27,7 @@ Work in progress, not yet published on crates.io.
 ## Command-line tool
 
 ```sh
-cargo install ouraring-cli
+cargo install --git https://github.com/yoshiori/oura-rs ouraring-cli   # not on crates.io yet
 ouraring --sandbox list daily_sleep   # Oura's fake-data sandbox, no account needed
 ```
 
@@ -70,29 +78,40 @@ Everything else goes to stderr. Exit status is 0 on success, 1 on failure and
 
 ## Library usage
 
-Not published yet; the API may still change before 1.0.
+See [`crates/ouraring`](crates/ouraring) and the
+[API documentation](https://docs.rs/ouraring). Requests need a Tokio 1.x
+runtime with IO and time enabled.
 
-```rust,ignore
-use jiff::civil::date;
+```rust,no_run
 use ouraring::Client;
+use ouraring::jiff::{Timestamp, civil::date};
 
-// Oura's sandbox serves fake data and needs no token.
-let client = Client::sandbox();
-// For real data: Client::builder().access_token(token).user_agent("my-app/1.0").build()?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Oura's sandbox serves fake data and needs no token.
+    let client = Client::sandbox();
+    // For real data: Client::builder().access_token(token).user_agent("my-app/1.0").build()?
 
-let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 7));
-while let Some(day) = days.next().await? {
-    println!("{} {:?}", day.day, day.score);
+    // Sent as start_date / end_date unchanged. Oura's sandbox excludes the
+    // end_date day (production is unverified), so this ends a day late to
+    // cover 1 to 7 November either way.
+    let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 8));
+    while let Some(day) = days.next().await? {
+        println!("{} {:?}", day.day, day.score);
+    }
+
+    let start: Timestamp = "2026-11-01T00:00:00Z".parse()?;
+    let end: Timestamp = "2026-12-01T00:00:00Z".parse()?;
+    let samples = client.heartrate().list(start..end).all().await?;
+    println!("{} heart rate samples", samples.len());
+
+    let body = client
+        .raw()
+        .get("/v2/sandbox/usercollection/daily_sleep", &[("start_date", "2026-11-01")])
+        .await?;
+    println!("{body}");
+    Ok(())
 }
-
-let start = "2026-11-01T00:00:00Z".parse()?;
-let end = "2026-12-01T00:00:00Z".parse()?;
-let samples = client.heartrate().list(start..end).all().await?;
-
-let body = client
-    .raw()
-    .get("/v2/sandbox/usercollection/daily_sleep", &[("start_date", "2026-11-01")])
-    .await?;
 ```
 
 ## Authentication
@@ -117,19 +136,22 @@ Oura recommends webhooks over polling. Subscriptions belong to the OAuth
 application, so `ouraring::webhook::Admin` authenticates with the client ID and
 secret instead of a user token:
 
-```rust,ignore
+```rust,no_run
 use ouraring::webhook::{Admin, CreateSubscription, DataType, Operation};
 
-let admin = Admin::new(client_id, client_secret).with_user_agent("my-app/1.0");
-let subscription = admin
-    .create(&CreateSubscription::new(
-        "https://example.com/oura-webhook",
-        "a-long-random-verification-token",
-        Operation::Update,
-        DataType::DailySleep,
-    ))
-    .await?;
-admin.renew(&subscription.id).await?; // before `expiration_time`
+async fn subscribe(client_id: &str, client_secret: &str) -> ouraring::Result<()> {
+    let admin = Admin::new(client_id, client_secret).with_user_agent("my-app/1.0");
+    let subscription = admin
+        .create(&CreateSubscription::new(
+            "https://example.com/oura-webhook",
+            "a-long-random-verification-token",
+            Operation::Update,
+            DataType::DailySleep,
+        ))
+        .await?;
+    admin.renew(&subscription.id).await?; // before `expiration_time`
+    Ok(())
+}
 ```
 
 `list`, `get`, `update` and `delete` work the same way. Your server has to

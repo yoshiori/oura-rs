@@ -30,6 +30,10 @@ const APPLICATIONS_URL: &str = "https://cloud.ouraring.com/oauth/applications";
 ///
 /// `Debug` redacts the client secret. Cloning is cheap; clones made after the
 /// first request share its connection pool.
+///
+/// # Panics
+///
+/// Polling the future of a request outside a Tokio 1.x runtime panics.
 #[derive(Clone)]
 pub struct Admin {
     client_id: String,
