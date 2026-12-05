@@ -185,7 +185,7 @@ fn validation_issue(raw: RawValidationIssue) -> ValidationIssue {
     }
 }
 
-fn truncated(body: &[u8]) -> String {
+pub(crate) fn truncated(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     if text.len() <= MAX_ERROR_BODY_BYTES {
         return text.into_owned();

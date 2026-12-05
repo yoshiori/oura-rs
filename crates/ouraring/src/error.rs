@@ -158,6 +158,52 @@ pub enum Error {
         /// The error raised by the token source.
         source: BoxError,
     },
+
+    /// Oura's OAuth server refused a request (token exchange, refresh or
+    /// revocation), or the authorization redirect carried an `error` (for
+    /// example `access_denied` when the user declined).
+    #[error(
+        "Oura's OAuth server refused the request ({error}{}); check the application's \
+         client ID, client secret and redirect URI, or run the login flow again",
+        format_description(description.as_deref())
+    )]
+    #[non_exhaustive]
+    OAuth {
+        /// The OAuth error code, such as `invalid_grant` or `access_denied`.
+        error: String,
+        /// The human-readable `error_description`, if one was given.
+        description: Option<String>,
+    },
+
+    /// The stored login cannot be used any more: nothing is stored, there is
+    /// no refresh token, or Oura rejected the refresh token.
+    #[error(
+        "the Oura login has to be renewed ({reason}); run the OAuth login flow again \
+         (authorize, then exchange the code) and store the new tokens"
+    )]
+    #[non_exhaustive]
+    ReauthRequired {
+        /// Why the stored tokens cannot be used.
+        reason: String,
+    },
+
+    /// The `state` of an authorization redirect differs from the one the
+    /// login was started with (see [`oauth::parse_redirect`](crate::oauth::parse_redirect)).
+    #[error(
+        "the OAuth redirect's `state` does not match this login attempt: the redirect may \
+         be forged or belong to an older attempt; start the login flow again and use the \
+         redirect that follows it"
+    )]
+    #[non_exhaustive]
+    StateMismatch {},
+
+    /// A [`TokenStore`](crate::oauth::TokenStore) could not load or save tokens.
+    #[error("the token store failed: {source}")]
+    #[non_exhaustive]
+    TokenStore {
+        /// The error raised by the store; it names the file and what to do.
+        source: BoxError,
+    },
 }
 
 impl Error {
@@ -199,6 +245,22 @@ impl Error {
                 .downcast_ref::<reqwest::Error>()
                 .is_some_and(reqwest::Error::is_timeout),
             _ => false,
+        }
+    }
+
+    /// Wraps a failure inside a [`TokenStore`](crate::oauth::TokenStore).
+    ///
+    /// Use this from `TokenStore` implementations; say in `source` what failed
+    /// and how to fix it, and never include a token.
+    pub fn token_store(source: impl Into<BoxError>) -> Self {
+        Self::TokenStore {
+            source: source.into(),
+        }
+    }
+
+    pub(crate) fn reauth_required(reason: impl Into<String>) -> Self {
+        Self::ReauthRequired {
+            reason: reason.into(),
         }
     }
 
@@ -244,6 +306,10 @@ fn format_issues(errors: &[ValidationIssue]) -> String {
         .map(|issue| format!("{}: {}", issue.loc.join("."), issue.msg))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+fn format_description(description: Option<&str>) -> String {
+    description.map_or_else(String::new, |d| format!(": {d}"))
 }
 
 fn format_rate_limit(retry_after: Option<Duration>, tier: Option<&str>) -> String {
@@ -318,6 +384,36 @@ mod tests {
             (
                 Error::token_source("disk on fire"),
                 &["token source", "disk on fire"],
+            ),
+            (
+                Error::OAuth {
+                    error: "invalid_client".into(),
+                    description: Some("Invalid client_id.".into()),
+                },
+                &[
+                    "invalid_client: Invalid client_id.",
+                    "client ID",
+                    "login flow",
+                ],
+            ),
+            (
+                Error::OAuth {
+                    error: "access_denied".into(),
+                    description: None,
+                },
+                &["(access_denied)", "login flow"],
+            ),
+            (
+                Error::reauth_required("no tokens are stored"),
+                &["no tokens are stored", "login flow again"],
+            ),
+            (
+                Error::StateMismatch {},
+                &["state", "forged", "start the login flow again"],
+            ),
+            (
+                Error::token_store("token file /x is corrupt; delete it"),
+                &["token store", "/x", "delete it"],
             ),
         ];
         for (error, needles) in cases {

@@ -30,6 +30,50 @@ impl fmt::Debug for AccessToken {
     }
 }
 
+/// Defines a string secret: `Debug` prints `Name(REDACTED)`, there is no
+/// `Display`, and the raw value is reachable only through `expose_secret`.
+macro_rules! secret_string {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Eq)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Wraps a raw secret string.
+            pub fn new(secret: impl Into<String>) -> Self {
+                Self(secret.into())
+            }
+
+            /// Returns the raw secret.
+            pub fn expose_secret(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($name), "(REDACTED)"))
+            }
+        }
+    };
+}
+
+secret_string! {
+    /// An OAuth2 refresh token.
+    ///
+    /// Oura's refresh tokens are single-use: every refresh returns a new one,
+    /// and the old one stops working. `Debug` is redacted and there is no
+    /// `Display`.
+    RefreshToken
+}
+
+secret_string! {
+    /// The client secret of an OAuth application.
+    ///
+    /// `Debug` is redacted and there is no `Display`.
+    ClientSecret
+}
+
 /// Supplies access tokens to a [`Client`](crate::Client).
 ///
 /// Implement this to plug in token storage and refresh. The client calls
@@ -116,6 +160,16 @@ mod tests {
         let token = AccessToken::new("very-secret-token");
         assert_eq!(format!("{token:?}"), "AccessToken(REDACTED)");
         assert_eq!(token.expose_secret(), "very-secret-token");
+    }
+
+    #[test]
+    fn refresh_token_and_client_secret_debug_is_redacted() {
+        let refresh = RefreshToken::new("very-secret-refresh");
+        assert_eq!(format!("{refresh:?}"), "RefreshToken(REDACTED)");
+        assert_eq!(refresh.expose_secret(), "very-secret-refresh");
+        let secret = ClientSecret::new("very-secret-client");
+        assert_eq!(format!("{secret:?}"), "ClientSecret(REDACTED)");
+        assert_eq!(secret.expose_secret(), "very-secret-client");
     }
 
     #[test]

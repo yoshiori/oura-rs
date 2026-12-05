@@ -1,0 +1,126 @@
+use std::fmt;
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::TokenSet;
+use crate::Result;
+
+/// Where a [`RefreshingTokenSource`](super::RefreshingTokenSource) keeps the
+/// tokens of one user of one Oura application.
+///
+/// Because Oura's refresh tokens are single-use, the source saves every new
+/// token set before using it. Implementations must make `save` durable before
+/// returning `Ok`, and should report failures with
+/// [`Error::token_store`](crate::Error::token_store).
+///
+/// If several processes (or several sources) can share the storage, override
+/// [`lock`](Self::lock): the source holds the returned guard from reloading
+/// the tokens until the refreshed ones are saved, so that only one of them
+/// spends the refresh token.
+pub trait TokenStore: Send + Sync + 'static {
+    /// Returns the stored tokens, or `None` if nothing is stored.
+    fn load(&self) -> impl Future<Output = Result<Option<TokenSet>>> + Send;
+
+    /// Stores `tokens`, replacing what was stored before.
+    fn save(&self, tokens: &TokenSet) -> impl Future<Output = Result<()>> + Send;
+
+    /// Enters an exclusive section shared by everyone using the same storage,
+    /// which lasts until the returned [`StoreLock`] is dropped.
+    ///
+    /// The default does nothing ([`StoreLock::none`]), which is enough when a
+    /// single `RefreshingTokenSource` uses the store.
+    fn lock(&self) -> impl Future<Output = Result<StoreLock>> + Send {
+        async { Ok(StoreLock::none()) }
+    }
+}
+
+/// An exclusive section of a [`TokenStore`], released when dropped.
+///
+/// It wraps whatever guard the store needs, such as a file lock or a mutex
+/// guard.
+pub struct StoreLock {
+    guard: Option<Box<dyn Send>>,
+}
+
+impl StoreLock {
+    /// A lock that excludes nothing, for stores used by a single source.
+    pub fn none() -> Self {
+        Self { guard: None }
+    }
+
+    /// Wraps `guard`; the section ends when `guard` is dropped.
+    pub fn new(guard: impl Send + 'static) -> Self {
+        Self {
+            guard: Some(Box::new(guard)),
+        }
+    }
+}
+
+impl fmt::Debug for StoreLock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreLock")
+            .field("held", &self.guard.is_some())
+            .finish()
+    }
+}
+
+/// A [`TokenStore`] in memory, for tests and short-lived programs.
+///
+/// Clones share the same tokens and the same lock, so clones handed to
+/// several sources behave like one shared store. Nothing survives the
+/// process: a refreshed token is lost on exit, and with it the login.
+#[derive(Clone, Default)]
+pub struct MemoryTokenStore {
+    tokens: Arc<Mutex<Option<TokenSet>>>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl MemoryTokenStore {
+    /// An empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A store holding `tokens`.
+    pub fn with_tokens(tokens: TokenSet) -> Self {
+        let store = Self::new();
+        store.set(Some(tokens));
+        store
+    }
+
+    /// The tokens currently stored.
+    pub fn get(&self) -> Option<TokenSet> {
+        self.tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replaces the stored tokens.
+    pub fn set(&self, tokens: Option<TokenSet>) {
+        *self.tokens.lock().unwrap_or_else(PoisonError::into_inner) = tokens;
+    }
+}
+
+impl TokenStore for MemoryTokenStore {
+    async fn load(&self) -> Result<Option<TokenSet>> {
+        Ok(self.get())
+    }
+
+    async fn save(&self, tokens: &TokenSet) -> Result<()> {
+        self.set(Some(tokens.clone()));
+        Ok(())
+    }
+
+    async fn lock(&self) -> Result<StoreLock> {
+        Ok(StoreLock::new(self.lock.clone().lock_owned().await))
+    }
+}
+
+impl fmt::Debug for MemoryTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryTokenStore")
+            .field("tokens", &self.get())
+            .finish()
+    }
+}

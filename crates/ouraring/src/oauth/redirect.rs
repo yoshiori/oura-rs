@@ -1,0 +1,168 @@
+use std::collections::HashMap;
+
+use super::pkce::constant_time_eq;
+use crate::{Error, Result};
+
+/// Only parses the query of a bare `code=..&state=..` string.
+const PLACEHOLDER_BASE: &str = "http://localhost/";
+
+/// Extracts the authorization `code` from the redirect that ends a login.
+///
+/// `redirect` may be the full redirect URL, its query (`?code=..&state=..`)
+/// or the query without `?`. Values are percent-decoded.
+///
+/// - An `error` parameter (for example `access_denied` when the user declined)
+///   becomes [`Error::OAuth`] with the `error_description`, if any.
+/// - A `state` that differs from `expected_state` (compared in constant time),
+///   or no `state` at all, is [`Error::StateMismatch`]: the redirect may be
+///   forged, and its code must not be used.
+/// - A missing or empty `code`, a repeated parameter, or input that cannot be
+///   parsed is [`Error::InvalidArgument`].
+///
+/// This function is pure: it sends nothing.
+pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
+    if expected_state.is_empty() {
+        return Err(Error::invalid_argument(
+            "the expected OAuth state is empty; pass AuthorizationRequest::state of this login",
+        ));
+    }
+    let params = query_params(redirect.trim())?;
+    if let Some(error) = params.get("error") {
+        return Err(Error::OAuth {
+            error: error.clone(),
+            description: params.get("error_description").cloned(),
+        });
+    }
+    let state_matches = params
+        .get("state")
+        .is_some_and(|state| constant_time_eq(state.as_bytes(), expected_state.as_bytes()));
+    if !state_matches {
+        return Err(Error::StateMismatch {});
+    }
+    match params.get("code") {
+        Some(code) if !code.is_empty() => Ok(code.clone()),
+        _ => Err(Error::invalid_argument(
+            "the redirect has no `code` parameter; paste the whole URL the browser was sent \
+             to after approving access",
+        )),
+    }
+}
+
+fn query_params(redirect: &str) -> Result<HashMap<String, String>> {
+    let url = if redirect.contains("://") {
+        reqwest::Url::parse(redirect)
+    } else {
+        let query = redirect.strip_prefix('?').unwrap_or(redirect);
+        reqwest::Url::parse(&format!("{PLACEHOLDER_BASE}?{query}"))
+    }
+    .map_err(|_| {
+        Error::invalid_argument(
+            "the redirect is neither a URL nor a query string; paste the whole URL the browser \
+             was sent to after approving access",
+        )
+    })?;
+    let mut params = HashMap::new();
+    for (key, value) in url.query_pairs() {
+        if params
+            .insert(key.clone().into_owned(), value.into_owned())
+            .is_some()
+        {
+            return Err(Error::invalid_argument(format!(
+                "the redirect repeats the `{key}` parameter; paste the URL exactly as the browser \
+                 shows it"
+            )));
+        }
+    }
+    Ok(params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATE: &str = "expected-state";
+
+    #[test]
+    fn accepts_full_url_query_and_bare_query() {
+        for input in [
+            "http://localhost:8080/callback?code=abc&state=expected-state",
+            "https://example.com/cb?state=expected-state&code=abc#fragment",
+            "?code=abc&state=expected-state",
+            "code=abc&state=expected-state",
+            "  code=abc&state=expected-state\n",
+        ] {
+            assert_eq!(parse_redirect(input, STATE).unwrap(), "abc", "{input}");
+        }
+    }
+
+    #[test]
+    fn values_are_percent_decoded() {
+        let code = parse_redirect("code=a%2Fb%2Bc+d&state=expected%2Dstate", STATE).unwrap();
+        assert_eq!(code, "a/b+c d");
+    }
+
+    #[test]
+    fn missing_or_empty_code_is_an_invalid_argument() {
+        for input in ["state=expected-state", "code=&state=expected-state"] {
+            let err = parse_redirect(input, STATE).unwrap_err();
+            assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+            assert!(err.to_string().contains("code"), "{err}");
+        }
+    }
+
+    #[test]
+    fn wrong_or_missing_state_is_a_state_mismatch() {
+        for input in [
+            "code=abc&state=other",
+            "code=abc&state=expected-stat",
+            "code=abc&state=",
+            "code=abc",
+        ] {
+            let err = parse_redirect(input, STATE).unwrap_err();
+            assert!(
+                matches!(err, Error::StateMismatch { .. }),
+                "{input}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_redirect_becomes_an_oauth_error() {
+        let err = parse_redirect(
+            "http://localhost/cb?error=access_denied&error_description=User+denied+access&state=expected-state",
+            STATE,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::OAuth { error, description }
+                if error == "access_denied" && description.as_deref() == Some("User denied access")),
+            "{err:?}"
+        );
+        let err = parse_redirect("error=server_error", STATE).unwrap_err();
+        assert!(
+            matches!(&err, Error::OAuth { error, description: None } if error == "server_error"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn repeated_parameters_are_rejected() {
+        let err = parse_redirect("code=a&code=b&state=expected-state", STATE).unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn unparseable_input_and_empty_expected_state_are_rejected() {
+        let err = parse_redirect("http://[::1", STATE).unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+        let err = parse_redirect("code=abc&state=", "").unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn errors_do_not_echo_the_code() {
+        let err = parse_redirect("code=secret-code-123&state=wrong", STATE).unwrap_err();
+        assert!(!err.to_string().contains("secret-code-123"));
+        assert!(!format!("{err:?}").contains("secret-code-123"));
+    }
+}

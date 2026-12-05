@@ -50,6 +50,40 @@ One small module per concern:
 - `offset_datetime.rs`: `OffsetDateTime` (instant + UTC offset; jiff's
   `ZonedDateTime` cannot parse offset-only strings)
 - `models/`: response types; `models/mod.rs` holds the model macros
+- `oauth/`: the public `ouraring::oauth` module (see "OAuth2" below)
+
+### OAuth2 (`oauth/`)
+
+- `app.rs`: `App` (client credentials, endpoints) runs authorize / exchange /
+  refresh / revoke. Token requests are form posts with the client credentials
+  in the body; error bodies `{"error", "error_description"}` become
+  `Error::OAuth`, anything else `Error::Api`. Revoke is `POST
+  /oauth/revoke?access_token=..` (GET answers 405).
+- `pkce.rs`: `PkceVerifier`, `AuthorizationRequest`, random `state`
+  (`getrandom`, 256 bits), constant-time compare. `redirect.rs`: `parse_redirect`.
+- `token_set.rs`: `TokenSet` and its stored JSON shape (flat; only ever add
+  optional fields, pinned by a golden test).
+- `store.rs`: `TokenStore` (`load`, `save`, `lock` returning a `StoreLock`
+  guard; default no-op), `MemoryTokenStore`. `file_store.rs`: `FileTokenStore`
+  (temp file + fsync + rename, 0600 / 0700, `File::lock` on `<path>.lock` in
+  `spawn_blocking`).
+- `refreshing.rs`: `RefreshingTokenSource`. Its tests (fake clock via the
+  `#[cfg(test)]` `with_clock`) live in `refreshing/tests.rs`.
+
+The refresh ordering is the invariant everything else serves. Oura's refresh
+tokens are single-use, so a refreshed token set that is not persisted locks
+the user out. Inside the in-process mutex, then the store's `lock()`:
+
+1. Save tokens left unsaved by an earlier failed save (never refresh again).
+2. Reload the store: if another source or process already refreshed, adopt.
+3. Refresh; **save before** updating memory or returning. A failed save
+   returns the error and keeps the tokens as `unsaved`.
+4. `invalid_grant`: reload once more (a store without a lock may have been
+   rotated), else `Error::ReauthRequired`.
+
+The critical section runs in a `tokio::spawn`ed task holding both guards, so a
+cancelled request cannot drop freshly refreshed tokens. Each safeguard has a
+test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 
 ### Request pipeline (`http.rs`)
 
