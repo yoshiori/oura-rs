@@ -15,6 +15,17 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const LOOPBACK_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
 const DEFAULT_HTTP_PORT: u16 = 80;
 
+/// Listens on `127.0.0.1:port` only: the redirect carries the authorization
+/// code, which must not be reachable from other machines.
+pub async fn bind_loopback(port: u16) -> Result<TcpListener, CliError> {
+    TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
+        CliError::other(format!(
+            "could not listen on 127.0.0.1:{port} ({e}); stop whatever uses the port, \
+             pass --port, or run `ouraring login --manual`"
+        ))
+    })
+}
+
 /// The port and path of a loopback redirect URI such as
 /// `http://localhost:8765/callback`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,6 +353,12 @@ mod tests {
                 "HTTP/1.1 200 OK",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn listener_binds_to_loopback_only() {
+        let listener = bind_loopback(0).await.unwrap();
+        assert!(listener.local_addr().unwrap().ip().is_loopback());
     }
 
     #[tokio::test]

@@ -8,9 +8,8 @@ use std::time::Duration;
 use ouraring::oauth::{
     App, AuthorizationRequest, FileTokenStore, Scope, TokenStore as _, parse_redirect,
 };
-use tokio::net::TcpListener;
 
-use crate::callback::{parse_loopback_redirect, respond, wait_for_callback};
+use crate::callback::{bind_loopback, parse_loopback_redirect, respond, wait_for_callback};
 use crate::config::{Config, Env, NO_BROWSER};
 use crate::connect;
 use crate::error::CliError;
@@ -83,12 +82,7 @@ pub async fn login(
         let port = options.port.unwrap_or(redirect.port);
         // Listen before showing the URL, so a busy port fails before the user
         // approves anything.
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
-            CliError::other(format!(
-                "could not listen on 127.0.0.1:{port} ({e}); stop whatever uses the port, \
-                 pass --port, or run `ouraring login --manual`"
-            ))
-        })?;
+        let listener = bind_loopback(port).await?;
         let request = app.authorize(&scopes)?;
         let _ = writeln!(
             stderr,
