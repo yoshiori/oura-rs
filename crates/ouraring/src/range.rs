@@ -11,8 +11,11 @@ pub(crate) const MAX_SERIES_WINDOW: SignedDuration = SignedDuration::from_hours(
 /// Optional `start_date` / `end_date` bounds for a date collection.
 ///
 /// Both bounds are sent to the API verbatim as `YYYY-MM-DD`; this crate does
-/// not adjust them. With no bounds ([`DateRange::default()`] or `..`) Oura
-/// returns its default, the latest day.
+/// not adjust them, so `a..=b` sends `end_date=b`. Oura's sandbox excludes the
+/// `end_date` day; whether the production API does is not yet verified, and
+/// this conversion may change before 1.0. With no bounds
+/// ([`DateRange::default()`] or `..`) neither parameter is sent and Oura
+/// chooses the default range.
 ///
 /// Build one from a Rust range of [`jiff::civil::Date`]s:
 ///
@@ -23,12 +26,13 @@ pub(crate) const MAX_SERIES_WINDOW: SignedDuration = SignedDuration::from_hours(
 /// let week: DateRange = (date(2026, 11, 1)..=date(2026, 11, 7)).into();
 /// let since: DateRange = (date(2026, 11, 1)..).into();
 /// let until: DateRange = (..=date(2026, 11, 7)).into();
-/// let latest: DateRange = (..).into();
-/// # let _ = (week, since, until, latest);
+/// let oura_default: DateRange = (..).into();
+/// # let _ = (week, since, until, oura_default);
 /// ```
 ///
-/// There is deliberately no `From<Range<Date>>` (`a..b`): its exclusive end
-/// would have to be turned into an inclusive `end_date` with date arithmetic.
+/// There is deliberately no `From<Range<Date>>` (`a..b`) yet: which Rust range
+/// maps onto `end_date` without date arithmetic depends on whether production
+/// Oura includes the `end_date` day, which is not yet known.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DateRange {
     start: Option<Date>,

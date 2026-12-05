@@ -111,8 +111,11 @@ impl<T> Collection<T> {
 impl<T: Document> Collection<T> {
     /// Lists documents in a date range.
     ///
-    /// The bounds are sent verbatim as `start_date` / `end_date`; with
-    /// neither (`..`), Oura returns the latest day.
+    /// The bounds are sent verbatim as `start_date` / `end_date`, so
+    /// `a..=b` sends `end_date=b`. Oura's sandbox excludes the `end_date`
+    /// day; production behaviour is not yet verified, and this conversion may
+    /// change before 1.0 (see [`DateRange`]). With neither bound (`..`) no
+    /// dates are sent and Oura chooses the default range.
     pub fn list(&self, range: impl Into<DateRange>) -> Pages<T> {
         Pages::new(
             self.client.clone(),

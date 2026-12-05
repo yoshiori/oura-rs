@@ -41,6 +41,13 @@ type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 /// `invalid_grant` give [`Error::ReauthRequired`]: run the login flow again.
 /// Other refresh failures (network, server errors) are returned unchanged and
 /// leave the stored tokens as they were.
+///
+/// # Panics
+///
+/// Loading or refreshing the tokens runs in a spawned Tokio task, so
+/// [`access_token`](TokenSource::access_token) and
+/// [`renew`](TokenSource::renew) panic outside a Tokio 1.x runtime whenever
+/// they have to load or refresh, which the first call always does.
 pub struct RefreshingTokenSource<S: TokenStore> {
     shared: Arc<Shared<S>>,
     state: Arc<Mutex<State>>,

@@ -12,9 +12,12 @@
 //!
 //! # async fn run() -> ouraring::Result<()> {
 //! let client = ouraring::Client::sandbox();
+//! // Sent as start_date=2026-11-01 and end_date=2026-11-08. The sandbox
+//! // leaves out the end_date day, so ending a day late covers 1 to 7 November
+//! // whichever way Oura treats it (see "Known limitations of 0.1").
 //! let mut days = client
 //!     .daily_sleep()
-//!     .list(date(2026, 11, 1)..=date(2026, 11, 7));
+//!     .list(date(2026, 11, 1)..=date(2026, 11, 8));
 //! while let Some(day) = days.next().await? {
 //!     println!("{} {:?}", day.day, day.score);
 //! }
@@ -51,7 +54,26 @@
 //!   client credentials ([`webhook::Admin`]), so Oura notifies you of new
 //!   data instead of being polled.
 //!
-//! Requests need a Tokio runtime.
+//! # Requirements
+//!
+//! This crate requires a Tokio 1.x runtime with IO and time enabled
+//! (`#[tokio::main]`, or a runtime built with `enable_all`). Polling a request
+//! future outside such a runtime panics: with no runtime ("there is no reactor
+//! running"), or with a runtime that lacks the IO or the time driver. OAuth
+//! and webhook requests, [`oauth::FileTokenStore`] and
+//! [`oauth::RefreshingTokenSource`] also panic outside a Tokio runtime; see
+//! their `# Panics` sections. Building a [`Client`] needs no runtime.
+//!
+//! # Known limitations of 0.1
+//!
+//! - **Date ranges.** [`Collection::list`] sends its [`DateRange`] to Oura as
+//!   `start_date` / `end_date` unchanged: `list(a..=b)` sends `end_date=b`.
+//!   Oura's sandbox excludes the `end_date` day. Whether the production API
+//!   does is not yet verified, and this conversion may change before 1.0.
+//! - **Models not yet verified against production data.** They follow Oura's
+//!   OpenAPI spec 1.43 and were checked against its sandbox. A response that
+//!   disagrees with the spec fails with [`Error::Decode`]; [`Client::raw`] is
+//!   the workaround.
 //!
 //! # Endpoints
 //!
@@ -111,6 +133,12 @@ pub use retry::RetryPolicy;
 /// The `jiff` crate, re-exported because its date and time types appear in
 /// this crate's API.
 pub use jiff;
+
+// Compiles the README's code blocks as doctests, so the crates.io page cannot
+// drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 #[cfg(test)]
 mod send_sync {

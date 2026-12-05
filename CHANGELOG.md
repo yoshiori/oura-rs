@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+`ouraring-cli` is not published on crates.io yet; its entries collect here
+until its first release.
+
+### Added
+
+- `ouraring-cli`: the `ouraring` command.
+  - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or
+    pasted with `--manual`); `--scopes`, `--port`, `--timeout`.
+  - `logout`: revokes the login and deletes the stored tokens, even when Oura
+    cannot be reached.
+  - `list <endpoint> [--since DATE] [--until DATE]`: JSON Lines with every field
+    Oura sent; time series cover whole local days in 30-day windows.
+  - `get <endpoint> <id>` and `raw <path> [key=value ...]`: one JSON document.
+  - `--sandbox` for Oura's fake-data sandbox.
+  - Credentials from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` / `OURA_REDIRECT_URI`
+    or `~/.config/ouraring/client.env`; tokens in `tokens.json` beside it.
+- `ouraring-cli`: `sync --out DIR [--since DATE] [--endpoints ...] [--full] [--quiet]`,
+  an incremental local copy as JSON Lines for other tools to read.
+  - One file per daily collection and for `ring_configuration` (one line per
+    `id`, sorted by day then `id`), one file per UTC day for `heartrate` and
+    `ring_battery_level`; directories 0700, files 0600.
+  - Later runs refetch the last 7 days (series: 2) and merge; `--since` backfills,
+    `--full` refetches from `--since`.
+  - Atomic file replacement, an exclusive run lock, per-endpoint failures that
+    leave the endpoint's files untouched, and a stop on the rate limit.
+  - `personal_info` is never synced.
+  - `OURARING_NOW` testing override for the current time.
+
+## [0.1.0] - 2026-12-05
+
+The first release of the `ouraring` library. Known limitations (see the crate
+documentation): date ranges are sent as `start_date` / `end_date` unchanged,
+which Oura's sandbox treats as excluding the `end_date` day (production is
+unverified, and the conversion may change before 1.0); the models are not yet
+verified against production data, and `Client::raw()` is the workaround when a
+response fails with `Error::Decode`.
+
 ### Added
 
 - `ouraring`: the library core.
@@ -61,35 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `Subscription`, the `Operation` and `DataType` enums, and the request types
     `CreateSubscription` / `UpdateSubscription` (verification token redacted in `Debug`).
   - `challenge_response` for the callback URL's verification request.
+  - `Error::Unauthorized` and `Error::Forbidden` messages also name the webhook
+    causes (wrong client credentials; unknown subscription ID, which Oura
+    answers with 403).
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
 - `ouraring`: `DateTimeRange::windows`, the 30-day windows `Series::list`
   requests, so that a series can be listed through `Raw::list` as well.
-- `ouraring-cli`: the `ouraring` command.
-  - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or
-    pasted with `--manual`); `--scopes`, `--port`, `--timeout`.
-  - `logout`: revokes the login and deletes the stored tokens, even when Oura
-    cannot be reached.
-  - `list <endpoint> [--since DATE] [--until DATE]`: JSON Lines with every field
-    Oura sent; time series cover whole local days in 30-day windows.
-  - `get <endpoint> <id>` and `raw <path> [key=value ...]`: one JSON document.
-  - `--sandbox` for Oura's fake-data sandbox.
-  - Credentials from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` / `OURA_REDIRECT_URI`
-    or `~/.config/ouraring/client.env`; tokens in `tokens.json` beside it.
-- `ouraring-cli`: `sync --out DIR [--since DATE] [--endpoints ...] [--full] [--quiet]`,
-  an incremental local copy as JSON Lines for other tools to read.
-  - One file per daily collection and for `ring_configuration` (one line per
-    `id`, sorted by day then `id`), one file per UTC day for `heartrate` and
-    `ring_battery_level`; directories 0700, files 0600.
-  - Later runs refetch the last 7 days (series: 2) and merge; `--since` backfills,
-    `--full` refetches from `--since`.
-  - Atomic file replacement, an exclusive run lock, per-endpoint failures that
-    leave the endpoint's files untouched, and a stop on the rate limit.
-  - `personal_info` is never synced.
-  - `OURARING_NOW` testing override for the current time.
-
-### Changed
-
-- `Error::Unauthorized` and `Error::Forbidden` messages also name the webhook
-  causes (wrong client credentials; unknown subscription ID, which Oura answers with 403).
-- Both crates are version 0.2.0: `DateTimeRange::windows` is not in `ouraring`
-  0.1.0, and `ouraring-cli` depends on `ouraring` 0.2.0.
