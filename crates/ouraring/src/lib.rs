@@ -47,6 +47,9 @@
 //!   of failing on them.
 //! - [`oauth`] runs the OAuth2 login, stores the tokens and refreshes them
 //!   ([`oauth::RefreshingTokenSource`]).
+//! - [`webhook`] manages webhook subscriptions with the application's
+//!   client credentials ([`webhook::Admin`]), so Oura notifies you of new
+//!   data instead of being polled.
 //!
 //! Requests need a Tokio runtime.
 //!
@@ -77,7 +80,8 @@
 //! | [`vo2_max`](Client::vo2_max) | `vO2_max` | [`Collection`] | [`Vo2Max`](models::Vo2Max) |
 //! | [`workout`](Client::workout) | `workout` | [`Collection`] | [`Workout`](models::Workout) |
 //!
-//! Webhook subscriptions are not covered yet.
+//! Webhook subscriptions (`/v2/webhook/subscription`) are managed by
+//! [`webhook::Admin`].
 
 mod auth;
 mod client;
@@ -90,6 +94,7 @@ mod offset_datetime;
 mod pages;
 mod range;
 mod retry;
+pub mod webhook;
 
 pub use auth::{AccessToken, StaticToken, TokenSource};
 pub use client::{Client, ClientBuilder};
@@ -124,6 +129,7 @@ mod send_sync {
         assert_send_sync::<Raw>();
         assert_send_sync::<Pages<DailySleep>>();
         assert_send_sync::<Error>();
+        assert_send_sync::<webhook::Admin>();
     }
 
     #[test]
@@ -141,5 +147,8 @@ mod send_sync {
         assert_send(&client.ring_configuration().get("id"));
         assert_send(&client.ring_configuration().list().all());
         assert_send(&client.personal_info());
+        let admin = webhook::Admin::new("id", "secret");
+        assert_send(&admin.list());
+        assert_send(&admin.delete("id"));
     }
 }
