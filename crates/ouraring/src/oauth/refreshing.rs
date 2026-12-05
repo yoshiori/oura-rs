@@ -82,6 +82,7 @@ impl<S: TokenStore> RefreshingTokenSource<S> {
 
     /// Refreshes once the access token expires within `skew` (default 60
     /// seconds).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_expiry_skew(mut self, skew: Duration) -> Self {
         self.skew = skew;
         self

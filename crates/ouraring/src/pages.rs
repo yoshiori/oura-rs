@@ -24,6 +24,7 @@ type Query = Vec<(String, String)>;
 /// If Oura answers with the same `next_token` that was just sent, the pager
 /// returns [`Error::InvalidResponse`] instead of requesting that page forever,
 /// and is finished afterwards.
+#[must_use = "Pages is lazy and does nothing until next, next_page or all is awaited"]
 pub struct Pages<T> {
     client: Client,
     path: String,

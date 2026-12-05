@@ -215,6 +215,7 @@ impl fmt::Debug for Client {
 ///     .build()?;
 /// # Ok::<(), ouraring::Error>(())
 /// ```
+#[must_use = "a ClientBuilder does nothing until build() is called"]
 pub struct ClientBuilder {
     tokens: Option<Box<dyn DynTokenSource>>,
     sandbox: bool,

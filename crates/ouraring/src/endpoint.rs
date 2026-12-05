@@ -93,6 +93,7 @@ pub const ENDPOINTS: &[EndpointInfo] = &[
 
 /// A date collection such as daily sleep. Get one from a [`Client`] method
 /// such as [`Client::daily_sleep`].
+#[must_use = "a handle does nothing until one of its methods is called"]
 pub struct Collection<T> {
     client: Client,
     // `fn() -> T` keeps the handle `Send + Sync` whatever `T` is.
@@ -136,6 +137,7 @@ impl<T: Document> Collection<T> {
 
 /// A collection listed without a range, such as ring configuration. Get one
 /// from a [`Client`] method such as [`Client::ring_configuration`].
+#[must_use = "a handle does nothing until one of its methods is called"]
 pub struct Listing<T> {
     client: Client,
     _model: PhantomData<fn() -> T>,
@@ -178,6 +180,7 @@ async fn get_by_id<T: DeserializeOwned>(client: &Client, collection: &str, id: &
 
 /// A datetime series such as heart rate. Get one from a [`Client`] method
 /// such as [`Client::heartrate`].
+#[must_use = "a handle does nothing until one of its methods is called"]
 pub struct Series<T> {
     client: Client,
     _model: PhantomData<fn() -> T>,
@@ -230,6 +233,7 @@ impl<T: Sample> Series<T> {
 /// rewrite them, so pass `/v2/sandbox/usercollection/...` yourself when
 /// talking to the sandbox.
 #[derive(Clone)]
+#[must_use = "a handle does nothing until one of its methods is called"]
 pub struct Raw {
     client: Client,
 }

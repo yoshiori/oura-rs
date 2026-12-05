@@ -63,6 +63,10 @@ until its first release.
 - `ouraring`: `ReauthReason` and `OAuthErrorCode` (the RFC 6749 / 6750 / 7009
   codes, with `Unknown` for others), so callers can branch on errors without
   comparing strings; `CredentialKind`.
+- `ouraring`: `#[must_use]` on `ClientBuilder`, the endpoint handles
+  (`Collection`, `Series`, `Listing`, `Raw`), `Pages`, `AuthorizationRequest`,
+  the webhook request types and the `with_*` methods of `App`, `Admin` and
+  `RefreshingTokenSource`, so discarding one by mistake warns.
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

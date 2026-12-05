@@ -92,6 +92,7 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// [`parse_redirect`](super::parse_redirect) and
 /// [`App::exchange_code`](super::App::exchange_code). `Debug` redacts the
 /// verifier.
+#[must_use = "send the user to url() and keep the request until the redirect arrives"]
 #[derive(Clone)]
 pub struct AuthorizationRequest {
     pub(crate) url: String,

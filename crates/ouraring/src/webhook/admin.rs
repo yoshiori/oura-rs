@@ -78,6 +78,7 @@ impl Admin {
     }
 
     /// Overrides the `User-Agent` header (default `ouraring/<version>`).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
         self.user_agent = user_agent.into();
         self.http = OnceLock::new();
@@ -85,6 +86,7 @@ impl Admin {
     }
 
     /// Sets the total timeout of each request (default 30 seconds).
+    #[must_use = "with_* returns the changed value and leaves the original unchanged"]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self.http = OnceLock::new();
