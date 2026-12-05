@@ -264,7 +264,12 @@ fn unknown_fields_and_enum_values_survive_a_round_trip() {
         "future_field": {"nested": [1, 2]}
     });
     let sample: HeartRate = serde_json::from_value(input.clone()).unwrap();
-    assert_eq!(sample.source, HeartRateSource::Unknown("meditation".into()));
+    // Users can still match `Unknown` and read the value.
+    match &sample.source {
+        HeartRateSource::Unknown(value) => assert_eq!(value.as_str(), "meditation"),
+        other => panic!("{other:?} is not Unknown"),
+    }
+    assert_eq!(sample.source, HeartRateSource::from("meditation"));
     assert_eq!(
         sample.extra().get("future_field"),
         Some(&json!({"nested": [1, 2]}))

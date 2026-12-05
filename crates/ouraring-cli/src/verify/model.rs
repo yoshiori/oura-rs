@@ -78,7 +78,7 @@ macro_rules! enum_model {
             impl Walk for $ty {
                 fn walk(&self, at: &SafePath, out: &mut Unrecognized) {
                     if let $ty::Unknown(value) = self {
-                        out.enums.push((at.clone(), stringify!($ty), EnumValue::vet(value)));
+                        out.enums.push((at.clone(), stringify!($ty), EnumValue::vet(value.as_str())));
                     }
                 }
             }

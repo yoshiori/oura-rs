@@ -182,8 +182,10 @@ Failure messages name the schema and the field path.
   `#[serde(flatten)] extra: serde_json::Map<String, Value>` exposed through
   `impl_extra!`. No `skip_serializing_if`. No `Eq`/`Hash` on anything with `f64`,
   no `Default` on response types.
-- String enums: the `string_enum!` macro only (adds `Unknown(String)`, `as_str`,
+- String enums: the `string_enum!` macro only (adds `Unknown(UnknownValue)`, `as_str`,
   `Display`, `FromStr`, `From<&str>`, serde through the string). No `#[serde(untagged)]`.
+  `UnknownValue` (`unknown.rs`) has a private field and no public constructor:
+  parsing is the only way to get one, and it never holds a known value.
 
 ### Fixtures
 

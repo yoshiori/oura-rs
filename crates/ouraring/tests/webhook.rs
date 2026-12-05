@@ -271,9 +271,10 @@ async fn unknown_fields_and_values_do_not_break_parsing() {
 
     let subscription = admin(&server).get(ID).await.unwrap();
 
-    assert_eq!(
-        subscription.data_type,
-        DataType::Unknown("heartrate".into())
+    assert!(
+        matches!(&subscription.data_type, DataType::Unknown(v) if v.as_str() == "heartrate"),
+        "{:?}",
+        subscription.data_type
     );
     assert_eq!(subscription.extra()["status"], "active");
 }

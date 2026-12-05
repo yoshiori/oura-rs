@@ -116,6 +116,7 @@ mod offset_datetime;
 mod pages;
 mod range;
 mod retry;
+mod unknown;
 pub mod webhook;
 
 pub use auth::{AccessToken, StaticToken, TokenSource};
@@ -129,6 +130,7 @@ pub use offset_datetime::{OffsetDateTime, ParseOffsetDateTimeError};
 pub use pages::{Page, Pages};
 pub use range::{DateRange, DateTimeRange};
 pub use retry::RetryPolicy;
+pub use unknown::UnknownValue;
 
 /// The `jiff` crate, re-exported because its date and time types appear in
 /// this crate's API.

@@ -10,7 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 `ouraring-cli` is not published on crates.io yet; its entries collect here
 until its first release.
 
+### Changed (breaking since 0.1.0)
+
+- `ouraring`: the `Unknown` variant of every string enum (the models'
+  enums, `webhook::Operation` / `DataType`, `oauth::Scope`) holds an opaque
+  `UnknownValue` instead of a `String`, so it can only come from parsing and
+  never equals a named variant in disguise. Migration: read the value with
+  `value.as_str()`; build enums with `X::from("...")` instead of
+  `X::Unknown("...".into())`; compare `x.as_str() == "new_value"` instead of
+  matching `Unknown(s) if s == "new_value"`.
+
 ### Added
+
+- `ouraring`: `UnknownValue` (`as_str`, `Display`, `AsRef<str>`).
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

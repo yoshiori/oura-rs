@@ -67,7 +67,8 @@ macro_rules! enum_model {
                 fn unknowns(&self, at: &str, out: &mut Vec<String>) {
                     if let $ty::Unknown(value) = self {
                         out.push(format!(
-                            "{at}: enum value {value:?} has no variant (it landed in Unknown)"
+                            "{at}: enum value {:?} has no variant (it landed in Unknown)",
+                            value.as_str()
                         ));
                     }
                 }
