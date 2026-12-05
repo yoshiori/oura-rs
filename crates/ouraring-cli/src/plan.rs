@@ -40,12 +40,17 @@ pub fn resolve_endpoint(name: &str) -> Result<EndpointInfo, CliError> {
 }
 
 fn collection_path(endpoint: &EndpointInfo, sandbox: bool) -> String {
+    usercollection_path(endpoint.name, sandbox)
+}
+
+/// The path of the endpoint `name`, in the sandbox or not.
+pub fn usercollection_path(name: &str, sandbox: bool) -> String {
     let prefix = if sandbox {
         SANDBOX_COLLECTION_PREFIX
     } else {
         COLLECTION_PREFIX
     };
-    format!("{prefix}/{}", endpoint.name)
+    format!("{prefix}/{name}")
 }
 
 /// What `list` sends.

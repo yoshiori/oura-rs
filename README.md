@@ -49,7 +49,18 @@ ouraring list heartrate --since 2026-11-01            # whole local days, 30-day
 ouraring get daily_sleep 8f9a5221-639e-4a85-81cb-4065ef23f979
 ouraring raw /v2/usercollection/daily_sleep start_date=2026-11-01
 ouraring logout                 # revoke at Oura and delete tokens.json
+ouraring sync --out ~/oura --since 2026-01-01   # local copy as JSON Lines
+ouraring sync --out ~/oura --quiet              # later: only what is new
 ```
+
+`sync` keeps a local copy for other tools to read: `<out>/<endpoint>.jsonl`
+for the daily collections and `ring_configuration` (one document per line,
+one line per `id`), `<out>/heartrate/YYYY-MM-DD.jsonl` and
+`<out>/ring_battery_level/YYYY-MM-DD.jsonl` per UTC day. Later runs refetch
+the last 7 days (series: 2 days) and merge. Files are replaced atomically,
+runs are locked against each other, and `personal_info` is never written.
+See [`crates/ouraring-cli`](crates/ouraring-cli#sync) for the details and a
+systemd timer.
 
 Output contract: `list` prints JSON Lines on stdout (one compact JSON document
 per line, with every field Oura sent); `get` and `raw` print one JSON document.

@@ -28,6 +28,23 @@ pub const TOKEN_URL: &str = "OURARING_TOKEN_URL";
 pub const REVOKE_URL: &str = "OURARING_REVOKE_URL";
 /// Set to a non-empty value to keep `login` from starting a browser.
 pub const NO_BROWSER: &str = "OURARING_NO_BROWSER";
+/// An RFC 3339 instant used as "now", so that tests can pin the ranges
+/// `list` and `sync` request.
+pub const NOW: &str = "OURARING_NOW";
+
+/// The `OURARING_NOW` override, if set.
+pub fn now_override(env: &Env) -> Result<Option<jiff::Timestamp>, CliError> {
+    env.get(NOW)
+        .map(|value| {
+            value.parse().map_err(|e| {
+                CliError::usage(format!(
+                    "{NOW}={value:?} is not an instant such as 2026-12-05T00:00:00Z ({e}); \
+                     unset it to use the clock"
+                ))
+            })
+        })
+        .transpose()
+}
 
 /// A snapshot of the environment variables that are valid UTF-8.
 #[derive(Debug, Clone, Default)]
@@ -270,6 +287,18 @@ mod tests {
 
     fn parse(contents: &str) -> Result<HashMap<String, String>, CliError> {
         parse_env_file(contents, Path::new("/cfg/client.env"))
+    }
+
+    #[test]
+    fn now_can_be_pinned_for_tests() {
+        assert_eq!(now_override(&Env::default()).unwrap(), None);
+        assert_eq!(
+            now_override(&Env::from([(NOW, "2026-12-05T01:02:03Z")])).unwrap(),
+            Some("2026-12-05T01:02:03Z".parse().unwrap())
+        );
+        let error = now_override(&Env::from([(NOW, "2026-12-05")])).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("OURARING_NOW"), "{error}");
     }
 
     #[test]
