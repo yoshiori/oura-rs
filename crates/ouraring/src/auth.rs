@@ -86,6 +86,13 @@ secret_string! {
 /// [`Error::token_source`](crate::Error::token_source).
 pub trait TokenSource: Send + Sync + 'static {
     /// Returns the token to send with the next request.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the implementation reports; the request is not sent and the
+    /// error is returned to the caller as is. Use
+    /// [`Error::token_source`](crate::Error::token_source) for failures of
+    /// your own.
     fn access_token(&self) -> impl Future<Output = Result<AccessToken>> + Send;
 
     /// Called once after the API rejected `rejected` with HTTP 401.
@@ -93,6 +100,11 @@ pub trait TokenSource: Send + Sync + 'static {
     /// Return a different token to have the request retried once; `None` (the
     /// default) surfaces [`Error::Unauthorized`](crate::Error::Unauthorized).
     /// Returning the rejected token again is treated like `None`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the implementation reports; it is returned to the caller in
+    /// place of `Unauthorized`.
     fn renew(
         &self,
         rejected: &AccessToken,

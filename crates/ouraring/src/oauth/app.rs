@@ -34,6 +34,16 @@ const REVOKE_URL: &str = "https://api.ouraring.com/oauth/revoke";
 ///
 /// `Debug` redacts the client secret. Cloning is cheap enough to do per login.
 ///
+/// # Token request errors
+///
+/// [`exchange_code`](Self::exchange_code), [`refresh`](Self::refresh) and
+/// [`revoke`](Self::revoke) return [`Error::InvalidConfig`] for the
+/// configuration problems above (or if the HTTP client cannot be
+/// initialized), [`Error::OAuth`] when Oura answers with an OAuth error,
+/// [`Error::Api`] for another non-success status, [`Error::Transport`] if the
+/// request could not be sent, and (except `revoke`) [`Error::Decode`] if the
+/// token response does not match the expected shape.
+///
 /// # Panics
 ///
 /// Polling the future of a request (`exchange_code`, `refresh`, `revoke`)
@@ -157,13 +167,24 @@ impl App {
     ///
     /// `scopes` must not be empty (pass [`Scope::ALL`] for everything). Keep
     /// the returned request until the user comes back to the redirect URI.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for an empty client ID or redirect URI, an
+    /// invalid user agent, or if the system's random number generator fails;
+    /// [`Error::InvalidArgument`] if `scopes` is empty or holds an unknown
+    /// scope. Nothing is sent.
     pub fn authorize(&self, scopes: &[Scope]) -> Result<AuthorizationRequest> {
         self.check_config()?;
         let scope = scope_param(scopes)?;
         let state = random_token()?;
         let pkce_verifier = PkceVerifier::generate()?;
-        let mut url = reqwest::Url::parse(&self.authorize_url)
-            .expect("the authorize URL is the default or was validated by with_endpoints");
+        // The URL is the default or was validated by `with_endpoints`.
+        let mut url = reqwest::Url::parse(&self.authorize_url).map_err(|e| {
+            Error::invalid_config(format!(
+                "the authorize URL could not be parsed ({e}); pass a valid one to with_endpoints"
+            ))
+        })?;
         url.query_pairs_mut()
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.client_id)
@@ -187,6 +208,10 @@ impl App {
     ///
     /// Save the result in a [`TokenStore`](super::TokenStore) right away: it
     /// holds the only refresh token.
+    ///
+    /// # Errors
+    ///
+    /// See [token request errors](Self#token-request-errors).
     pub async fn exchange_code(
         &self,
         code: &str,
@@ -222,6 +247,12 @@ impl App {
     /// no longer works, and the returned set must be saved before anything
     /// else. [`RefreshingTokenSource`](super::RefreshingTokenSource) does this
     /// for you.
+    ///
+    /// # Errors
+    ///
+    /// See [token request errors](Self#token-request-errors);
+    /// [`OAuthErrorCode::InvalidGrant`](crate::OAuthErrorCode::InvalidGrant)
+    /// means the refresh token is spent, revoked or expired.
     pub async fn refresh(&self, refresh_token: &RefreshToken) -> Result<TokenSet> {
         self.refresh_at(refresh_token, Timestamp::now()).await
     }
@@ -245,6 +276,12 @@ impl App {
 
     /// Revokes the grant behind `access_token` (`POST /oauth/revoke`), for
     /// example on logout. Delete the stored tokens as well.
+    ///
+    /// # Errors
+    ///
+    /// See [token request errors](Self#token-request-errors). Oura answers
+    /// [`OAuthErrorCode::InvalidToken`](crate::OAuthErrorCode::InvalidToken)
+    /// for a token that is already invalid, which a logout can treat as done.
     pub async fn revoke(&self, access_token: &AccessToken) -> Result<()> {
         let response = self
             .http()?

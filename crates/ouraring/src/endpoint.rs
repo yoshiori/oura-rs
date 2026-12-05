@@ -127,9 +127,12 @@ impl<T: Document> Collection<T> {
 
     /// Fetches one document by its ID.
     ///
-    /// Fails with [`Error::InvalidArgument`] without sending a request if
-    /// `id` contains characters other than ASCII letters, digits, `-`, `_`,
-    /// `.` and `~`.
+    /// # Errors
+    ///
+    /// Any [error of a request](Error#errors-of-a-request) ([`Error::NotFound`]
+    /// for an unknown ID), and [`Error::InvalidArgument`], without sending a
+    /// request, if `id` contains characters other than ASCII letters, digits,
+    /// `-`, `_`, `.` and `~`.
     pub async fn get(&self, id: &str) -> Result<T> {
         get_by_id(&self.client, T::PATH, id).await
     }
@@ -164,9 +167,12 @@ impl<T: Record> Listing<T> {
 
     /// Fetches one document by its ID.
     ///
-    /// Fails with [`Error::InvalidArgument`] without sending a request if
-    /// `id` contains characters other than ASCII letters, digits, `-`, `_`,
-    /// `.` and `~`.
+    /// # Errors
+    ///
+    /// Any [error of a request](Error#errors-of-a-request) ([`Error::NotFound`]
+    /// for an unknown ID), and [`Error::InvalidArgument`], without sending a
+    /// request, if `id` contains characters other than ASCII letters, digits,
+    /// `-`, `_`, `.` and `~`.
     pub async fn get(&self, id: &str) -> Result<T> {
         get_by_id(&self.client, T::PATH, id).await
     }
@@ -217,6 +223,10 @@ impl<T: Sample> Series<T> {
     }
 
     /// Fetches the most recent sample (`latest=true`), if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Any [error of a request](Error#errors-of-a-request).
     pub async fn latest(&self) -> Result<Option<T>> {
         let query = [("latest".to_owned(), "true".to_owned())];
         let response: LatestResponse<T> = self
@@ -246,8 +256,13 @@ impl Raw {
     /// Sends `GET path?query` and returns the JSON body.
     ///
     /// `path` must start with `/`, such as `/v2/usercollection/personal_info`,
-    /// and contain only ASCII letters, digits and `/-_.~`; anything else is an
-    /// [`Error::InvalidArgument`] and sends no request.
+    /// and contain only ASCII letters, digits and `/-_.~`.
+    ///
+    /// # Errors
+    ///
+    /// Any [error of a request](Error#errors-of-a-request) (`Decode` only if
+    /// the body is not JSON), and [`Error::InvalidArgument`], without sending
+    /// a request, for a path that breaks the rules above.
     ///
     /// ```no_run
     /// # async fn run() -> ouraring::Result<()> {

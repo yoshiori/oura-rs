@@ -35,6 +35,17 @@ const APPLICATIONS_URL: &str = "https://cloud.ouraring.com/oauth/applications";
 /// `Debug` redacts the client secret. Cloning is cheap; clones made after the
 /// first request share its connection pool.
 ///
+/// # Request errors
+///
+/// Every request method can return [`Error::InvalidConfig`] for the
+/// configuration problems above (or if the HTTP client cannot be
+/// initialized), and any [error of a request](Error#errors-of-a-request)
+/// except `TokenSource`: `Unauthorized` for wrong credentials, `Forbidden`
+/// for an unknown subscription ID, and `RateLimited`, which is never
+/// retried. Methods that take an `id` return [`Error::InvalidArgument`],
+/// without sending a request, if it contains characters other than ASCII
+/// letters, digits, `-`, `_`, `.` and `~`.
+///
 /// # Panics
 ///
 /// Polling the future of a request outside a Tokio 1.x runtime panics.
@@ -118,6 +129,10 @@ impl Admin {
 
     /// Lists the application's subscriptions
     /// (`GET /v2/webhook/subscription`). The list is not paginated.
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn list(&self) -> Result<Vec<Subscription>> {
         self.json(Method::GET, SUBSCRIPTION_PATH.to_owned(), None)
             .await
@@ -127,6 +142,10 @@ impl Admin {
     ///
     /// Oura verifies the callback URL before answering; see the
     /// [module documentation](super#receiving-events).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn create(&self, request: &CreateSubscription) -> Result<Subscription> {
         let body = json_body(request)?;
         self.json(Method::POST, SUBSCRIPTION_PATH.to_owned(), Some(body))
@@ -134,12 +153,20 @@ impl Admin {
     }
 
     /// Fetches one subscription (`GET /v2/webhook/subscription/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn get(&self, id: &str) -> Result<Subscription> {
         self.json(Method::GET, subscription_path(SUBSCRIPTION_PATH, id)?, None)
             .await
     }
 
     /// Changes a subscription (`PUT /v2/webhook/subscription/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn update(&self, id: &str, request: &UpdateSubscription) -> Result<Subscription> {
         let path = subscription_path(SUBSCRIPTION_PATH, id)?;
         let body = json_body(request)?;
@@ -149,12 +176,20 @@ impl Admin {
     /// Extends a subscription's
     /// [`expiration_time`](Subscription::expiration_time)
     /// (`PUT /v2/webhook/subscription/renew/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn renew(&self, id: &str) -> Result<Subscription> {
         self.json(Method::PUT, subscription_path(RENEW_PATH, id)?, None)
             .await
     }
 
     /// Deletes a subscription (`DELETE /v2/webhook/subscription/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// See [request errors](Self#request-errors).
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.send(
             Method::DELETE,

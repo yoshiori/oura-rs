@@ -16,6 +16,19 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// instead ([`ReauthReason`], [`OAuthErrorCode`], [`CredentialKind`],
 /// [`status`](Self::status)).
 ///
+/// # Errors of a request
+///
+/// Every method that sends a request to the Oura API can return
+/// [`TokenSource`](Self::TokenSource) (no access token could be obtained,
+/// [`Client`](crate::Client) only), one of the HTTP status errors
+/// ([`BadRequest`](Self::BadRequest), [`Unauthorized`](Self::Unauthorized),
+/// [`Forbidden`](Self::Forbidden), [`NotFound`](Self::NotFound),
+/// [`Validation`](Self::Validation), [`RateLimited`](Self::RateLimited),
+/// [`Api`](Self::Api)), [`Transport`](Self::Transport) (the request could
+/// not be sent or the response not read) and [`Decode`](Self::Decode) (a
+/// successful response does not match the expected type). The `# Errors`
+/// section of each method names the errors it adds.
+///
 /// # Error chain
 ///
 /// [`Transport`](Self::Transport), [`TokenSource`](Self::TokenSource) and

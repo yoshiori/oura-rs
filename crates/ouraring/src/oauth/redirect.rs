@@ -9,7 +9,10 @@ const PLACEHOLDER_BASE: &str = "http://localhost/";
 /// Extracts the authorization `code` from the redirect that ends a login.
 ///
 /// `redirect` may be the full redirect URL, its query (`?code=..&state=..`)
-/// or the query without `?`. Values are percent-decoded.
+/// or the query without `?`. Values are percent-decoded. This function is
+/// pure: it sends nothing.
+///
+/// # Errors
 ///
 /// - An `error` parameter (for example `access_denied` when the user declined)
 ///   becomes [`Error::OAuth`] with the `error_description`, if any.
@@ -17,9 +20,7 @@ const PLACEHOLDER_BASE: &str = "http://localhost/";
 ///   or no `state` at all, is [`Error::StateMismatch`]: the redirect may be
 ///   forged, and its code must not be used.
 /// - A missing or empty `code`, a repeated parameter, or input that cannot be
-///   parsed is [`Error::InvalidArgument`].
-///
-/// This function is pure: it sends nothing.
+///   parsed, or an empty `expected_state`, is [`Error::InvalidArgument`].
 pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
     if expected_state.is_empty() {
         return Err(Error::invalid_argument(

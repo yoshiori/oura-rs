@@ -24,6 +24,15 @@ type Query = Vec<(String, String)>;
 /// If Oura answers with the same `next_token` that was just sent, the pager
 /// returns [`Error::InvalidResponse`] instead of requesting that page forever,
 /// and is finished afterwards.
+///
+/// # Cancellation safety
+///
+/// [`next_page`](Self::next_page) and [`next`](Self::next) are cancellation
+/// safe: the pager changes its state only after a response has arrived and
+/// been decoded, so dropping the future (for example in `tokio::select!` or
+/// on a timeout) loses and repeats nothing, and the next call requests the
+/// same page again. [`all`](Self::all) consumes the pager, so dropping its
+/// future discards everything it had collected.
 #[must_use = "Pages is lazy and does nothing until next, next_page or all is awaited"]
 pub struct Pages<T> {
     client: Client,
@@ -103,6 +112,16 @@ impl<T: DeserializeOwned> Pages<T> {
     /// buffered items, they are returned first as a page without a request;
     /// its [`next_token`](Page::next_token) is the token of the page that
     /// will be requested next, if any.
+    ///
+    /// Cancellation safe (see [above](Self#cancellation-safety)).
+    ///
+    /// # Errors
+    ///
+    /// Any [error of a request](Error#errors-of-a-request); the next call
+    /// retries the same request. [`Error::InvalidResponse`] if Oura repeats
+    /// the `next_token` it was sent; the pager is finished afterwards. For
+    /// [`Raw::list`](crate::Raw::list), the first call returns
+    /// [`Error::InvalidArgument`] for an invalid path.
     pub async fn next_page(&mut self) -> Result<Option<Page<T>>> {
         if let Some(error) = self.pending_error.take() {
             return Err(error);
@@ -149,6 +168,12 @@ impl<T: DeserializeOwned> Pages<T> {
 
     /// Returns the next item, fetching pages as needed, or `None` when the
     /// list is exhausted.
+    ///
+    /// Cancellation safe (see [above](Self#cancellation-safety)).
+    ///
+    /// # Errors
+    ///
+    /// As for [`next_page`](Self::next_page).
     pub async fn next(&mut self) -> Result<Option<T>> {
         loop {
             if let Some(item) = self.buffer.pop_front() {
@@ -162,6 +187,15 @@ impl<T: DeserializeOwned> Pages<T> {
     }
 
     /// Fetches every remaining page and returns all items in order.
+    ///
+    /// Not cancellation safe: it consumes the pager, so dropping the future
+    /// discards the items collected so far. Loop over
+    /// [`next_page`](Self::next_page) to keep them.
+    ///
+    /// # Errors
+    ///
+    /// The first error [`next_page`](Self::next_page) returns; the items
+    /// collected before it are discarded.
     pub async fn all(mut self) -> Result<Vec<T>> {
         let mut items: Vec<T> = self.buffer.drain(..).collect();
         while let Some(page) = self.next_page().await? {

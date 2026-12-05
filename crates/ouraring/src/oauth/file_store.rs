@@ -32,6 +32,12 @@ const DIR_MODE: u32 = 0o700;
 ///
 /// Use one file per Oura application and user.
 ///
+/// # Errors
+///
+/// `load`, `save` and `lock` return [`Error::TokenStore`] naming the file
+/// and what to do when it cannot be read, parsed, written or locked. A
+/// missing token file loads as `None`.
+///
 /// # Panics
 ///
 /// The file is read and written on Tokio's blocking thread pool, so polling

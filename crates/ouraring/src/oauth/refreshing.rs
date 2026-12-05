@@ -36,10 +36,13 @@ type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 /// - A token stored without an expiry is used until the API answers HTTP 401,
 ///   which forces a refresh ([`renew`](TokenSource::renew)).
 ///
+/// # Errors
+///
 /// Nothing stored, no refresh token, or a refresh token Oura rejects with
 /// `invalid_grant` give [`Error::ReauthRequired`]: run the login flow again.
 /// Other refresh failures (network, server errors) are returned unchanged and
-/// leave the stored tokens as they were.
+/// leave the stored tokens as they were. Errors of the store's `load`, `save`
+/// and `lock` are returned as they are.
 ///
 /// # Panics
 ///

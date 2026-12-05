@@ -199,6 +199,62 @@ async fn next_page_and_next_walk_the_same_pages() {
 }
 
 #[tokio::test]
+async fn next_page_dropped_mid_request_loses_and_repeats_nothing() {
+    const ABANDON_AFTER: Duration = Duration::from_millis(200);
+    const TOO_LATE: Duration = Duration::from_secs(30);
+    let server = MockServer::start().await;
+    // Mocks match in mount order: each page's first request gets the slow
+    // answer (once), every later request the prompt one.
+    for (token, page) in [
+        (None, sleep_page(&["a"], Some("t1"))),
+        (Some("t1"), sleep_page(&["b"], None)),
+    ] {
+        for slow in [true, false] {
+            let mock = match token {
+                None => Mock::given(path(SLEEP_PATH)).and(query_param_is_missing("next_token")),
+                Some(t) => Mock::given(path(SLEEP_PATH)).and(query_param("next_token", t)),
+            };
+            if slow {
+                mock.respond_with(page.clone().set_delay(TOO_LATE))
+                    .up_to_n_times(1)
+                    .mount(&server)
+                    .await;
+            } else {
+                mock.respond_with(page.clone()).mount(&server).await;
+            }
+        }
+    }
+    let mut pages = client(&server).daily_sleep().list(..);
+
+    let ids = within_test_timeout(async {
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let abandoned = tokio::time::timeout(ABANDON_AFTER, pages.next_page()).await;
+            assert!(abandoned.is_err(), "the slow answer arrived in time");
+            let page = pages.next_page().await.unwrap().unwrap();
+            ids.extend(page.into_items().into_iter().map(|d| d.id));
+        }
+        assert!(pages.next_page().await.unwrap().is_none());
+        ids
+    })
+    .await;
+
+    assert_eq!(ids, ["a", "b"]);
+    let tokens: Vec<Option<String>> = requests(&server)
+        .await
+        .iter()
+        .map(|r| {
+            query_of(r)
+                .into_iter()
+                .find(|(k, _)| k == "next_token")
+                .map(|(_, v)| v)
+        })
+        .collect();
+    let t1 = Some("t1".to_owned());
+    assert_eq!(tokens, [None, None, t1.clone(), t1]);
+}
+
+#[tokio::test]
 async fn empty_next_token_ends_the_list() {
     let server = MockServer::start().await;
     Mock::given(path(SLEEP_PATH))

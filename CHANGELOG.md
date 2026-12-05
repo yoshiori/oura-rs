@@ -67,6 +67,11 @@ until its first release.
   (`Collection`, `Series`, `Listing`, `Raw`), `Pages`, `AuthorizationRequest`,
   the webhook request types and the `with_*` methods of `App`, `Admin` and
   `RefreshingTokenSource`, so discarding one by mistake warns.
+- `ouraring`: `# Errors` sections on every fallible public function and trait
+  method (enforced with clippy's `missing_errors_doc` / `missing_panics_doc`),
+  the errors every request can return listed once on `Error`, and the
+  cancellation safety of `Pages::next_page` / `next` (safe) and `all` (not)
+  documented and tested.
 
 - `ouraring-cli`: the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or

@@ -19,9 +19,22 @@ use crate::Result;
 /// spends the refresh token.
 pub trait TokenStore: Send + Sync + 'static {
     /// Returns the stored tokens, or `None` if nothing is stored.
+    ///
+    /// # Errors
+    ///
+    /// If the storage cannot be read or holds something that is not a
+    /// [`TokenSet`], preferably as
+    /// [`Error::TokenStore`](crate::Error::TokenStore). Return `Ok(None)`,
+    /// not an error, when nothing is stored.
     fn load(&self) -> impl Future<Output = Result<Option<TokenSet>>> + Send;
 
     /// Stores `tokens`, replacing what was stored before.
+    ///
+    /// # Errors
+    ///
+    /// If `tokens` could not be made durable, preferably as
+    /// [`Error::TokenStore`](crate::Error::TokenStore). The source then does
+    /// not use the tokens.
     fn save(&self, tokens: &TokenSet) -> impl Future<Output = Result<()>> + Send;
 
     /// Enters an exclusive section shared by everyone using the same storage,
@@ -29,6 +42,12 @@ pub trait TokenStore: Send + Sync + 'static {
     ///
     /// The default does nothing ([`StoreLock::none`]), which is enough when a
     /// single `RefreshingTokenSource` uses the store.
+    ///
+    /// # Errors
+    ///
+    /// If the section cannot be entered, preferably as
+    /// [`Error::TokenStore`](crate::Error::TokenStore). The default never
+    /// fails.
     fn lock(&self) -> impl Future<Output = Result<StoreLock>> + Send {
         async { Ok(StoreLock::none()) }
     }
