@@ -29,6 +29,10 @@ until its first release.
   return `Result<Self>` and reject an invalid URL right away with
   `Error::InvalidConfig`, instead of storing the error for the first request.
   Migration: add `?` (or handle the error) after the call.
+- `ouraring`: TLS is behind the new default feature `rustls`. Builds with
+  `default-features = false` now have no TLS backend: plain-http URLs work,
+  https requests fail with `Error::Transport`. Migration: with
+  `default-features = false`, add `features = ["rustls"]`.
 
 ### Added
 

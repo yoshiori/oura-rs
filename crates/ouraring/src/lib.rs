@@ -64,6 +64,20 @@
 //! [`oauth::RefreshingTokenSource`] also panic outside a Tokio runtime; see
 //! their `# Panics` sections. Building a [`Client`] needs no runtime.
 //!
+//! # Features
+//!
+//! - `rustls` (default): HTTPS through rustls, with the aws-lc-rs crypto
+//!   provider and the platform's certificate verifier.
+//!
+//! The crate also builds with no TLS feature (`default-features = false`),
+//! so that other TLS backends can be added as features later without
+//! breaking such builds. Without one, clients, [`oauth::App`] and
+//! [`webhook::Admin`] still build, and plain-`http` URLs (a local proxy, a
+//! mock server in tests) work. Every request to an `https` URL, which
+//! includes all of Oura's endpoints, fails with [`Error::Transport`]
+//! before any connection is made; its source chain ends in reqwest's
+//! "invalid URL, scheme is not http".
+//!
 //! # Known limitations of 0.1
 //!
 //! - **Date ranges.** [`Collection::list`] sends its [`DateRange`] to Oura as

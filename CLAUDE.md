@@ -13,6 +13,8 @@ cargo test --workspace --all-features
 cargo test -p ouraring <test_name>            # a single test (substring match)
 cargo test --workspace -- --ignored           # live tests against the Oura sandbox (network)
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy -p ouraring --no-default-features --all-targets -- -D warnings  # no TLS backend
+cargo test -p ouraring --no-default-features   # includes tests/no_tls.rs
 cargo fmt --all --check
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo package --list -p ouraring --allow-dirty  # check what ships to crates.io
