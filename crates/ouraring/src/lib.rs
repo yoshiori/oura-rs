@@ -39,7 +39,8 @@
 //!   [`Collection`] for date collections (list by date, get by ID),
 //!   [`Series`] for datetime series (list by time range, split into 30-day
 //!   windows), [`Listing`] for collections listed without a range (list,
-//!   get by ID), and [`Raw`] for untyped JSON access to any path.
+//!   get by ID), and [`Raw`] for untyped JSON access to any path (or decoded
+//!   into your own type).
 //! - Lists are [`Pages`]: fetched lazily, following Oura's `next_token`.
 //! - Every failure is an [`Error`] whose message says what to do. HTTP 401
 //!   gives the [`TokenSource`] one chance to renew the token, except when
@@ -250,6 +251,7 @@ mod send_sync {
         assert_send(&pages.next());
         assert_send(&client.heartrate().latest());
         assert_send(&client.raw().get("/v2", &[]));
+        assert_send(&client.raw().get_as::<serde_json::Value>("/v2", &[]));
         assert_send(&sleep.list(week).all());
         assert_send(&client.ring_configuration().get("id"));
         assert_send(&client.ring_configuration().list().all());

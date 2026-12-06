@@ -10,6 +10,7 @@ mod config;
 mod connect;
 mod data;
 mod error;
+mod json;
 mod login;
 mod output;
 mod plan;

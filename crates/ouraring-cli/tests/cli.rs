@@ -218,6 +218,72 @@ async fn raw_sends_the_path_and_query_and_prints_the_response() {
     assert_eq!(output.stdout, "{\"data\":[],\"next_token\":null}\n");
 }
 
+/// Numbers that `serde_json::Value` would write differently (see the same
+/// list in `tests/sync.rs`), as Oura might send them and as they are printed.
+const ODD_NUMBERS: &str = "\"n1\": 1.10, \"n2\": 0.30000000000000004, \"n3\": 1e3, \"n4\": -0.0, \
+     \"n5\": 98765432109876543210, \"n6\": 0.10000000000000001, \"n7\": [1.2345678901234567, 1E+2]";
+const ODD_NUMBERS_PRINTED: &str = "\"n1\":1.10,\"n2\":0.30000000000000004,\"n3\":1e3,\"n4\":-0.0,\
+     \"n5\":98765432109876543210,\"n6\":0.10000000000000001,\"n7\":[1.2345678901234567,1E+2]";
+
+fn ok_text(body: String) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(body, "application/json")
+}
+
+#[tokio::test]
+async fn list_get_and_raw_print_numbers_as_oura_spelled_them() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/daily_sleep"))
+        .respond_with(ok_text(format!(
+            "{{\"data\": [{{\"id\": \"a\", \"day\": \"2026-11-01\", {ODD_NUMBERS}}}], \
+             \"next_token\": null}}"
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/ring_configuration/ring-1"))
+        .respond_with(ok_text(format!("{{\"id\": \"ring-1\", {ODD_NUMBERS}}}")))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/heartrate"))
+        .respond_with(ok_text(format!(
+            "{{\"next_token\": null, \"data\": [{{{ODD_NUMBERS}}}]}}"
+        )))
+        .mount(&server)
+        .await;
+    let sandbox = Sandbox::new(&server.uri()).with_app();
+    sandbox.store_valid_tokens();
+
+    let output = sandbox.run(&[
+        "list",
+        "daily_sleep",
+        "--since",
+        "2026-11-01",
+        "--until",
+        "2026-11-01",
+    ]);
+    output.assert_success();
+    assert_eq!(
+        output.stdout,
+        format!("{{\"day\":\"2026-11-01\",\"id\":\"a\",{ODD_NUMBERS_PRINTED}}}\n")
+    );
+
+    let output = sandbox.run(&["get", "ring_configuration", "ring-1"]);
+    output.assert_success();
+    assert_eq!(
+        output.stdout,
+        format!("{{\"id\":\"ring-1\",{ODD_NUMBERS_PRINTED}}}\n")
+    );
+
+    let output = sandbox.run(&["raw", "/v2/usercollection/heartrate"]);
+    output.assert_success();
+    assert_eq!(
+        output.stdout,
+        format!("{{\"data\":[{{{ODD_NUMBERS_PRINTED}}}],\"next_token\":null}}\n")
+    );
+}
+
 #[tokio::test]
 async fn an_expired_token_is_refreshed_and_the_new_tokens_are_stored() {
     let server = MockServer::start().await;

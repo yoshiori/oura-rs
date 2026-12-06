@@ -287,7 +287,12 @@ The sandbox needs any non-empty bearer token, never paginates, has no
 Settled; do not change without a new decision:
 
 - `Raw::get` / `Raw::list` take `query: &[(&str, &str)]`: simple and explicit,
-  and a generic parameter would break type inference for `&[]`.
+  and a generic parameter would break type inference for `&[]`. They return
+  `serde_json::Value`; `get_as` / `list_as` decode into any `T` (added 0.4.0,
+  so the CLI can keep numbers as text). The library enables no serde_json
+  feature beyond the defaults: `arbitrary_precision` or `preserve_order`
+  would change `Value` for every user through feature unification, and a
+  caller who wants `RawValue` enables `raw_value` in its own build.
 - `OffsetDateTime` keeps its name; its equality semantics are documented.
 - Model fields named `type` stay `r#type`, so Rust names equal JSON names.
 - `TokenSource` / `TokenStore` stay RPITIT traits open for implementation
@@ -332,8 +337,17 @@ or the real home directory.
   The `OURARING_*` URL overrides, `OURARING_NO_BROWSER` and `OURARING_NOW`
   (pins the clock) exist for the integration tests and are read from the
   environment only.
-- `plan.rs`: pure planners. `list` goes through `Raw::list` so unknown fields
-  survive: collections ask for a day more on each side and each `Request`'s
+- `json.rs`: `Json`, the value every command prints or stores. It keeps each
+  number as its source text (serde_json's `RawValue`, the CLI's `raw_value`
+  feature) and is otherwise what `serde_json::Value` is: keys sorted, last
+  repeated key wins, serde_json's string escapes, nesting limited like
+  `Value`'s. So output equals what serde_json writes for a `Value` except
+  that numbers keep Oura's spelling. Never enable `arbitrary_precision`
+  instead: cargo unifies it into the library, and it changes `Value`
+  equality and serde's error messages (the `verify` classification tests
+  fail with it).
+- `plan.rs`: pure planners. `list` goes through `Raw::list_as::<Json>` so unknown fields
+  and number spellings survive: collections ask for a day more on each side and each `Request`'s
   `Keep` drops the documents whose `EndpointInfo::day_field` is outside
   `--since..=--until` (one without a parseable day is kept), as
   `Collection::list` does; series turn them into whole days
@@ -348,7 +362,8 @@ or the real home directory.
   as revoked).
 - `callback.rs`: the redirect listener: a hand-written request-line parser
   (bounded to 8 KiB, 10 s per connection), 404 for other paths, overall timeout.
-- `data.rs` / `output.rs`: print JSON Lines (flushed per page) or one document;
+- `data.rs` / `output.rs`: print JSON Lines (flushed per page) or one document,
+  as `Json` (`Raw::get_as` / `list_as`), so numbers print as Oura sent them;
   a closed pipe (`BrokenPipe`) ends output quietly with exit 0.
 - `error.rs`: `CliError`: `Usage` exits 2 (like clap), everything else 1;
   `ReauthRequired` / `Unauthorized` point to `ouraring login`.
@@ -369,7 +384,12 @@ or the real home directory.
     key is an error with its line number, never dropped); documents merge by
     `id`, sorted by (day, id) with undated first; samples bucket by UTC date,
     and inside the fetched window the response replaces what is stored while
-    the rest of the day is kept. Stored lines stay byte for byte.
+    the rest of the day is kept. Stored lines stay byte for byte; a fetched
+    line is `Json::to_line` (sorted keys, no whitespace, numbers as sent), and
+    "changed" means the bytes differ. A line written by 0.3 (numbers as
+    `Value` spells them) is replaced once when Oura's spelling differs.
+    Nothing compares numbers: keys are `id`, the day field, `timestamp`,
+    `source`.
   - `store.rs`: the directory: 0700/0600, the `try_lock` on
     `.ouraring-sync.lock`, leftover `.<name>.<pid>.tmp` cleanup, atomic
     write (temp, fsync, rename, fsync dir), day-file names read without

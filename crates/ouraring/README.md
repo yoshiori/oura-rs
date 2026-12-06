@@ -97,7 +97,8 @@ CHANGELOG. New fields and enum variants are not breaking at all: models are
 
 Until a correction is released, the escape hatches are `extra()` (fields a
 model does not know), the `Unknown` variant of each enum (values it does not
-know), and `Client::raw()` (any response as JSON).
+know), and `Client::raw()` (any response as JSON, or decoded into your own
+type with `get_as` / `list_as`).
 
 What the models have been checked against: Oura's OpenAPI spec 1.43, its
 sandbox, and on 2026-12-06 one real account (one ring generation, about a year

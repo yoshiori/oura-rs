@@ -2,9 +2,17 @@
 //! on file contents and JSON values, never on the disk.
 //!
 //! Stored lines are kept byte for byte; a fetched document or sample is
-//! written as compact JSON (`serde_json` orders object keys), so a document
-//! that Oura sends again unchanged produces the same line and the file does
-//! not change.
+//! written as compact JSON with sorted keys and every number spelled as Oura
+//! sent it (see [`Json`]), so a document that Oura sends again unchanged
+//! produces the same line and the file does not change.
+//!
+//! Lines are compared as bytes. A line written by ouraring 0.3, which wrote
+//! numbers as `serde_json::Value` spells them (`1.10` as `1.1`), differs
+//! from Oura's spelling only where the two spellings differ; such a document
+//! is replaced by Oura's spelling the next time it is fetched (counted as
+//! updated), and is unchanged from then on. Nothing here compares numbers:
+//! documents are keyed and sorted by their `id` and day field, samples by
+//! `timestamp` and `source`, all strings.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeBounds as _;
@@ -13,7 +21,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use ouraring::DateTimeRange;
-use serde_json::Value;
+
+use crate::json::Json;
 
 /// A line of a stored file that cannot be used. `line` counts from 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,28 +43,26 @@ pub struct Document {
 impl Document {
     /// A document from a response. Fails without a string `id`: it could
     /// neither replace its earlier version nor be replaced later.
-    pub fn from_fetched(value: &Value, day_field: Option<&str>) -> Result<Self, String> {
+    pub fn from_fetched(value: &Json, day_field: Option<&str>) -> Result<Self, String> {
         Self::from_value(value, compact(value)?, day_field)
     }
 
     fn from_stored(line: &str, day_field: Option<&str>) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(line)
-            .map_err(|e| format!("not valid JSON (column {})", e.column()))?;
-        Self::from_value(&value, line.to_owned(), day_field)
+        Self::from_value(&parse_stored(line)?, line.to_owned(), day_field)
     }
 
-    fn from_value(value: &Value, line: String, day_field: Option<&str>) -> Result<Self, String> {
-        let object = value
-            .as_object()
-            .ok_or_else(|| "not a JSON object".to_owned())?;
-        let id = object
+    fn from_value(value: &Json, line: String, day_field: Option<&str>) -> Result<Self, String> {
+        if !value.is_object() {
+            return Err("not a JSON object".to_owned());
+        }
+        let id = value
             .get("id")
-            .and_then(Value::as_str)
+            .and_then(Json::as_str)
             .ok_or_else(|| "a document without a string `id`".to_owned())?
             .to_owned();
         let day = day_field
-            .and_then(|field| object.get(field))
-            .and_then(Value::as_str)
+            .and_then(|field| value.get(field))
+            .and_then(Json::as_str)
             .map(str::to_owned);
         Ok(Self { day, id, line })
     }
@@ -168,29 +175,27 @@ pub struct Sample {
 impl Sample {
     /// A sample from a response. Fails without a `timestamp` that is an
     /// instant: the sample could not be placed in a day file.
-    pub fn from_fetched(value: &Value, keyed_by_source: bool) -> Result<Self, String> {
+    pub fn from_fetched(value: &Json, keyed_by_source: bool) -> Result<Self, String> {
         Self::from_value(value, compact(value)?, keyed_by_source)
     }
 
     fn from_stored(line: &str, keyed_by_source: bool) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(line)
-            .map_err(|e| format!("not valid JSON (column {})", e.column()))?;
-        Self::from_value(&value, line.to_owned(), keyed_by_source)
+        Self::from_value(&parse_stored(line)?, line.to_owned(), keyed_by_source)
     }
 
-    fn from_value(value: &Value, line: String, keyed_by_source: bool) -> Result<Self, String> {
-        let object = value
-            .as_object()
-            .ok_or_else(|| "not a JSON object".to_owned())?;
-        let at = object
+    fn from_value(value: &Json, line: String, keyed_by_source: bool) -> Result<Self, String> {
+        if !value.is_object() {
+            return Err("not a JSON object".to_owned());
+        }
+        let at = value
             .get("timestamp")
-            .and_then(Value::as_str)
+            .and_then(Json::as_str)
             .and_then(|timestamp| timestamp.parse::<Timestamp>().ok())
             .ok_or_else(|| "a sample without a `timestamp` with a UTC offset".to_owned())?;
         let source = if keyed_by_source {
-            object
+            value
                 .get("source")
-                .and_then(Value::as_str)
+                .and_then(Json::as_str)
                 .map(str::to_owned)
         } else {
             None
@@ -330,22 +335,93 @@ fn render<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<u8> {
     bytes
 }
 
-fn compact(value: &Value) -> Result<String, String> {
-    serde_json::to_string(value).map_err(|e| format!("cannot be written as JSON ({e})"))
+fn compact(value: &Json) -> Result<String, String> {
+    value
+        .to_line()
+        .map_err(|e| format!("cannot be written as JSON ({e})"))
+}
+
+/// Parses a stored line. The reason names a column, never the line: it is
+/// health data.
+fn parse_stored(line: &str) -> Result<Json, String> {
+    Json::parse(line).map_err(|e| format!("not valid JSON (column {})", e.column()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use jiff::civil::date;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn json_of(value: Value) -> Json {
+        Json::parse(&value.to_string()).unwrap()
+    }
 
     fn doc(value: Value) -> Document {
-        Document::from_fetched(&value, Some("day")).unwrap()
+        Document::from_fetched(&json_of(value), Some("day")).unwrap()
     }
 
     fn lines(bytes: &[u8]) -> Vec<&str> {
         std::str::from_utf8(bytes).unwrap().lines().collect()
+    }
+
+    #[test]
+    fn fetched_numbers_keep_their_spelling() {
+        let document = Document::from_fetched(
+            &Json::parse("{\"y\": 1e3, \"id\": \"a\", \"x\": 1.10}").unwrap(),
+            Some("day"),
+        )
+        .unwrap();
+        assert_eq!(document.line, "{\"id\":\"a\",\"x\":1.10,\"y\":1e3}");
+        let sample = Sample::from_fetched(
+            &Json::parse("{\"timestamp\": \"2026-11-01T00:00:00Z\", \"v\": -0.0}").unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            sample.line,
+            "{\"timestamp\":\"2026-11-01T00:00:00Z\",\"v\":-0.0}"
+        );
+    }
+
+    /// ouraring 0.3 wrote `1.10` as `1.1`. Such a line is replaced when
+    /// Oura sends it again spelled differently, kept when the spellings
+    /// agree, and kept byte for byte when it is not fetched.
+    #[test]
+    fn a_line_written_by_0_3_is_replaced_only_where_oura_spells_it_differently() {
+        let stored = parse_documents(
+            "{\"day\":\"2026-11-01\",\"id\":\"a\",\"x\":1.1}\n\
+             {\"day\":\"2026-11-02\",\"id\":\"b\",\"x\":2.5}\n\
+             {\"day\":\"2026-11-03\",\"id\":\"c\",\"x\":1000.0}\n",
+            Some("day"),
+        )
+        .unwrap();
+        let fetched =
+            |text: &str| Document::from_fetched(&Json::parse(text).unwrap(), Some("day")).unwrap();
+        let (merged, counts) = merge_documents(
+            stored,
+            vec![
+                fetched("{\"id\":\"a\",\"day\":\"2026-11-01\",\"x\":1.10}"),
+                fetched("{\"id\":\"b\",\"day\":\"2026-11-02\",\"x\":2.5}"),
+            ],
+        );
+        assert_eq!(
+            counts,
+            DocumentCounts {
+                fetched: 2,
+                new: 0,
+                updated: 1,
+                total: 3
+            }
+        );
+        assert_eq!(
+            lines(&render_documents(&merged)),
+            [
+                "{\"day\":\"2026-11-01\",\"id\":\"a\",\"x\":1.10}",
+                "{\"day\":\"2026-11-02\",\"id\":\"b\",\"x\":2.5}",
+                "{\"day\":\"2026-11-03\",\"id\":\"c\",\"x\":1000.0}",
+            ]
+        );
     }
 
     #[test]
@@ -441,9 +517,9 @@ mod tests {
     #[test]
     fn the_day_field_is_per_endpoint() {
         let value = json!({"id": "t", "start_day": "2026-11-03", "day": "1999-01-01"});
-        let tag = Document::from_fetched(&value, Some("start_day")).unwrap();
+        let tag = Document::from_fetched(&json_of(value.clone()), Some("start_day")).unwrap();
         assert_eq!(tag.day(), Some(date(2026, 11, 3)));
-        let listing = Document::from_fetched(&value, None).unwrap();
+        let listing = Document::from_fetched(&json_of(value), None).unwrap();
         assert_eq!(listing.day(), None);
     }
 
@@ -511,20 +587,26 @@ mod tests {
 
     #[test]
     fn documents_without_an_id_are_refused() {
-        assert!(Document::from_fetched(&json!({"day": "2026-11-01"}), Some("day")).is_err());
-        assert!(Document::from_fetched(&json!("x"), Some("day")).is_err());
+        assert!(
+            Document::from_fetched(&json_of(json!({"day": "2026-11-01"})), Some("day")).is_err()
+        );
+        assert!(Document::from_fetched(&json_of(json!("x")), Some("day")).is_err());
     }
 
     fn hr(timestamp: &str, source: &str, bpm: i64) -> Sample {
         Sample::from_fetched(
-            &json!({"bpm": bpm, "source": source, "timestamp": timestamp}),
+            &json_of(json!({"bpm": bpm, "source": source, "timestamp": timestamp})),
             true,
         )
         .unwrap()
     }
 
     fn battery(timestamp: &str, level: i64) -> Sample {
-        Sample::from_fetched(&json!({"level": level, "timestamp": timestamp}), false).unwrap()
+        Sample::from_fetched(
+            &json_of(json!({"level": level, "timestamp": timestamp})),
+            false,
+        )
+        .unwrap()
     }
 
     fn ts(s: &str) -> Timestamp {

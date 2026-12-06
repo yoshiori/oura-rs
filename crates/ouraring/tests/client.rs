@@ -1429,5 +1429,88 @@ async fn raw_rejects_paths_that_could_leave_the_base_url() {
     assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
     let err = raw.list("/v2?x=1", &[]).all().await.unwrap_err();
     assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+    let err = raw.get_as::<Value>("/v2?x=1", &[]).await.unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+    let err = raw
+        .list_as::<Value>("/v2?x=1", &[])
+        .all()
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
     assert!(requests(&server).await.is_empty());
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct OwnTag {
+    id: String,
+    score: u8,
+}
+
+#[tokio::test]
+async fn raw_get_as_and_list_as_decode_into_the_callers_type() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v2/usercollection/tag/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1", "score": 7 })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v2/usercollection/tag"))
+        .and(query_param_is_missing("next_token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "data": [{ "id": "a", "score": 1 }], "next_token": "n" })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/v2/usercollection/tag"))
+        .and(query_param("next_token", "n"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "data": [{ "id": "b", "score": 2 }], "next_token": null })),
+        )
+        .mount(&server)
+        .await;
+    let raw = client(&server).raw();
+    let one: OwnTag = raw
+        .get_as("/v2/usercollection/tag/t1", &[("fields", "score")])
+        .await
+        .unwrap();
+    assert_eq!(
+        one,
+        OwnTag {
+            id: "t1".to_owned(),
+            score: 7
+        }
+    );
+    let all = within_test_timeout(raw.list_as::<OwnTag>("/v2/usercollection/tag", &[]).all())
+        .await
+        .unwrap();
+    let ids: Vec<&str> = all.iter().map(|tag| tag.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(
+        query_of(&requests(&server).await[0]),
+        pairs(&[("fields", "score")])
+    );
+}
+
+#[tokio::test]
+async fn raw_list_as_reports_where_the_callers_type_did_not_fit() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v2/usercollection/tag"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({ "data": [{ "id": "a", "score": 300 }], "next_token": null }),
+            ),
+        )
+        .mount(&server)
+        .await;
+    let err = client(&server)
+        .raw()
+        .list_as::<OwnTag>("/v2/usercollection/tag", &[])
+        .all()
+        .await
+        .unwrap_err();
+    match err {
+        Error::Decode { path, .. } => assert_eq!(path, "data[0].score"),
+        other => panic!("{other:?}"),
+    }
 }

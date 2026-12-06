@@ -220,7 +220,8 @@ Files (directories 0700, files 0600):
   <DIR>/ring_battery_level/...      one line per timestamp (heartrate: per
                                     timestamp and source), sorted by them
   File names use Oura's spelling (vO2_max.jsonl). Each line is the document
-  as Oura sent it, as compact JSON, unknown fields included.
+  as Oura sent it, as compact JSON with sorted keys, unknown fields included
+  and numbers spelled exactly as Oura sent them.
 
 What is fetched:
   Every endpoint but personal_info, which is never synced: it is personal

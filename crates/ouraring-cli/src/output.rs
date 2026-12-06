@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use serde_json::Value;
+use serde::Serialize;
 
 use crate::error::CliError;
 
@@ -16,7 +16,7 @@ pub enum Flow {
 }
 
 /// Writes `value` as compact JSON on its own line (JSON Lines). Not flushed.
-pub fn write_line(out: &mut dyn Write, value: &Value) -> Result<Flow, CliError> {
+pub fn write_line<T: Serialize + ?Sized>(out: &mut dyn Write, value: &T) -> Result<Flow, CliError> {
     let mut line = serde_json::to_vec(value).map_err(serialize_error)?;
     line.push(b'\n');
     io_flow(out.write_all(&line))
@@ -24,7 +24,11 @@ pub fn write_line(out: &mut dyn Write, value: &Value) -> Result<Flow, CliError> 
 
 /// Writes `value` as one JSON document, pretty-printed if `pretty`, and
 /// flushes.
-pub fn write_document(out: &mut dyn Write, value: &Value, pretty: bool) -> Result<Flow, CliError> {
+pub fn write_document<T: Serialize + ?Sized>(
+    out: &mut dyn Write,
+    value: &T,
+    pretty: bool,
+) -> Result<Flow, CliError> {
     let mut text = if pretty {
         serde_json::to_vec_pretty(value)
     } else {
@@ -93,6 +97,18 @@ mod tests {
         let mut out = Vec::new();
         let _ = write_document(&mut out, &value, true).unwrap();
         assert_eq!(out, b"{\n  \"a\": 1\n}\n");
+    }
+
+    #[test]
+    fn numbers_are_written_as_received_also_when_pretty() {
+        let json = crate::json::Json::parse("{\"b\":1.10,\"a\":1e3}").unwrap();
+        let mut out = Vec::new();
+        let _ = write_line(&mut out, &json).unwrap();
+        let _ = write_document(&mut out, &json, true).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"a\":1e3,\"b\":1.10}\n{\n  \"a\": 1e3,\n  \"b\": 1.10\n}\n"
+        );
     }
 
     #[test]
