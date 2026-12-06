@@ -7,8 +7,10 @@ Typed async Rust client for the [Oura Ring API v2](https://cloud.ouraring.com/v2
 
 This is an unofficial project and is not affiliated with Oura Health Oy.
 
-**Status:** 0.x: the API may change before 1.0. The models were checked against
-Oura's OpenAPI spec 1.43, its sandbox and one real account's data.
+**Status:** 0.x: the API may change before 1.0. The models follow Oura's
+OpenAPI spec 1.43 and were checked against its sandbox and one real account's
+data (see [Known limitations](#known-limitations)). For a command-line tool
+built on this crate, see [`ouraring-cli`](https://crates.io/crates/ouraring-cli).
 
 ## Install
 
@@ -55,18 +57,31 @@ the [`oauth` module](https://docs.rs/ouraring/latest/ouraring/oauth/).
 
 ## Date ranges
 
-`list(a..=b)` returns the documents whose day is `a` to `b`, and `list(a..b)`
-leaves out day `b`, as Rust ranges do. Oura's own `start_date` / `end_date`
-differ between endpoints (most include both days, `daily_activity` and `sleep`
-are shifted by one, the sandbox leaves out the `end_date` day), so the client
-asks for one more day on each side and keeps the documents of the range.
-`raw()` sends dates unchanged.
+Ranges mean what Rust ranges mean. `list(a..=b)` returns the documents whose
+day is `a` to `b`, and `list(a..b)` leaves out day `b`. Oura's own
+`start_date` / `end_date` differ between endpoints (most include both days,
+some leave out the first or the last, the sandbox leaves out the `end_date`
+day), so the client asks for one more day on each side and keeps the documents
+of the range. Time series (`heartrate().list(start..end)`) yield each sample
+of the range once, also on the boundaries of the 30-day windows. `raw()` sends
+dates unchanged.
 
 ## Known limitations
 
-- The models follow Oura's OpenAPI spec 1.43. One real account's year of data
-  decoded without errors, but a response that disagrees with the spec fails
-  with `Error::Decode`; `Client::raw()` is the workaround.
+- The models follow Oura's OpenAPI spec 1.43. On 2026-12-06 every endpoint was
+  checked against one real account (one ring generation, about a year of
+  data): every document decoded, with no unknown field or enum value besides a
+  `producer_timestamp` on heart rate and ring battery samples, which is kept
+  in `extra()`. That account had no `rest_mode_period` and no `session`
+  documents, so those two models are checked against the spec and the sandbox
+  only. Other accounts may send what this one did not; a response that
+  disagrees with a model fails with `Error::Decode`, and `Client::raw()` is
+  the workaround.
+- Production needs two scopes that spec 1.43 does not list: `stress` (for
+  `daily_resilience`) and `ring_configuration` (for `ring_configuration` and
+  `ring_battery_level`). Both are in `Scope::ALL`.
+- Oura's sandbox answers every get-by-ID with HTTP 500 and has no
+  `personal_info`.
 
 ## Requirements
 

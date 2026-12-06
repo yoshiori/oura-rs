@@ -1,7 +1,7 @@
 //! Turns `list`, `get` and `raw` arguments into the requests to send. Pure:
 //! "today" and the time zone are passed in.
 
-use std::ops::RangeBounds as _;
+use std::ops::{Bound, RangeBounds as _};
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -222,10 +222,10 @@ pub fn plan_list(
             let requests = DateTimeRange::new(start, end)
                 .windows()
                 .map(|window| Request {
-                    query: vec![
-                        ("start_datetime".to_owned(), window.start().to_string()),
-                        ("end_datetime".to_owned(), window.end().to_string()),
-                    ],
+                    query: window_query(&window)
+                        .into_iter()
+                        .map(|(key, value)| (key.to_owned(), value))
+                        .collect(),
                     keep: Keep::Window(window),
                 })
                 .collect();
@@ -263,6 +263,46 @@ pub fn start_of_day(day: Date, tz: &TimeZone) -> Result<Timestamp, CliError> {
     day.to_zoned_datetime(tz.clone())
         .map(|zoned| zoned.timestamp())
         .map_err(|e| CliError::usage(format!("cannot place the day {day} in time ({e})")))
+}
+
+/// The instant a window starts at, if it has a start bound (windows always
+/// do; `DateTimeRange` only reads its bounds through `RangeBounds`).
+pub fn window_start(window: &DateTimeRange) -> Option<Timestamp> {
+    bound_instant(window.start_bound())
+}
+
+/// The instant a window ends at, included or not, if it has an end bound.
+pub fn window_end(window: &DateTimeRange) -> Option<Timestamp> {
+    bound_instant(window.end_bound())
+}
+
+fn bound_instant(bound: Bound<&Timestamp>) -> Option<Timestamp> {
+    match bound {
+        Bound::Included(t) | Bound::Excluded(t) => Some(*t),
+        Bound::Unbounded => None,
+    }
+}
+
+/// The `start_datetime` / `end_datetime` query of one window, as
+/// `Series::list` sends it: an included end is asked for a second later, in
+/// case Oura leaves out `end_datetime`.
+pub fn window_query(window: &DateTimeRange) -> Vec<(&'static str, String)> {
+    let mut query = Vec::new();
+    if let Some(start) = window_start(window) {
+        query.push(("start_datetime", start.to_string()));
+    }
+    let end = match window.end_bound() {
+        Bound::Included(end) => Some(
+            end.checked_add(jiff::SignedDuration::from_secs(1))
+                .unwrap_or(*end),
+        ),
+        Bound::Excluded(end) => Some(*end),
+        Bound::Unbounded => None,
+    };
+    if let Some(end) = end {
+        query.push(("end_datetime", end.to_string()));
+    }
+    query
 }
 
 fn sandbox_has_no(name: &str) -> CliError {
@@ -561,6 +601,31 @@ mod tests {
                 end.parse().unwrap(),
             )),
         }
+    }
+
+    #[test]
+    fn window_queries_send_both_bounds_and_an_included_end_a_second_late() {
+        let a: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
+        let b: Timestamp = "2026-11-02T00:00:00Z".parse().unwrap();
+        let half_open = DateTimeRange::from(a..b);
+        assert_eq!(
+            window_query(&half_open),
+            [
+                ("start_datetime", "2026-11-01T00:00:00Z".to_owned()),
+                ("end_datetime", "2026-11-02T00:00:00Z".to_owned()),
+            ]
+        );
+        assert_eq!(
+            window_query(&DateTimeRange::from(a..=b)),
+            [
+                ("start_datetime", "2026-11-01T00:00:00Z".to_owned()),
+                ("end_datetime", "2026-11-02T00:00:01Z".to_owned()),
+            ]
+        );
+        assert_eq!(
+            (window_start(&half_open), window_end(&half_open)),
+            (Some(a), Some(b))
+        );
     }
 
     #[test]

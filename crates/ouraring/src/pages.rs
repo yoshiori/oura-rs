@@ -26,6 +26,31 @@ type Query = Vec<(String, String)>;
 /// page can be empty although Oura sent documents, and more pages may still
 /// follow. [`Raw::list`](crate::Raw::list) yields everything Oura sends.
 ///
+/// ```no_run
+/// use ouraring::{Client, jiff::civil::date};
+///
+/// # async fn run() -> ouraring::Result<()> {
+/// let client = Client::sandbox();
+/// let november = date(2026, 11, 1)..=date(2026, 11, 30);
+///
+/// // Item by item:
+/// let mut days = client.daily_readiness().list(november.clone());
+/// while let Some(day) = days.next().await? {
+///     println!("{} {:?}", day.day, day.score);
+/// }
+///
+/// // One response at a time:
+/// let mut pages = client.daily_readiness().list(november.clone());
+/// while let Some(page) = pages.next_page().await? {
+///     println!("{} documents, more: {}", page.items().len(), page.next_token().is_some());
+/// }
+///
+/// // Everything at once:
+/// let all = client.daily_readiness().list(november).all().await?;
+/// println!("{} documents", all.len());
+/// # Ok(()) }
+/// ```
+///
 /// After an HTTP or decoding error, calling again retries the same request.
 /// If Oura answers with the same `next_token` that was just sent, the pager
 /// returns [`Error::InvalidResponse`] instead of requesting that page forever,

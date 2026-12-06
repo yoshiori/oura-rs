@@ -12,12 +12,10 @@
 //!
 //! # async fn run() -> ouraring::Result<()> {
 //! let client = ouraring::Client::sandbox();
-//! // Sent as start_date=2026-11-01 and end_date=2026-11-08. The sandbox
-//! // leaves out the end_date day, so ending a day late covers 1 to 7 November
-//! // whichever way Oura treats it (see "Known limitations of 0.1").
+//! // The documents of 1 to 7 November, both included (see "Date ranges").
 //! let mut days = client
 //!     .daily_sleep()
-//!     .list(date(2026, 11, 1)..=date(2026, 11, 8));
+//!     .list(date(2026, 11, 1)..=date(2026, 11, 7));
 //! while let Some(day) = days.next().await? {
 //!     println!("{} {:?}", day.day, day.score);
 //! }
@@ -81,18 +79,32 @@
 //!
 //! # Date ranges
 //!
-//! [`Collection::list`] takes a Rust range of days and returns the documents
-//! whose day is in it: `a..=b` includes day `b`, `a..b` does not. Oura's
-//! `start_date` / `end_date` do not mean the same on every endpoint (see
-//! [`DateRange`]), so the request covers one more day on each side and the
-//! rest is filtered out. [`Raw`] sends dates unchanged.
+//! Ranges mean exactly what Rust ranges mean. [`Collection::list`] takes a
+//! range of days and returns the documents whose day is in it: `a..=b`
+//! includes day `b`, `a..b` does not. Oura's `start_date` / `end_date` do not
+//! mean the same on every endpoint (see [`DateRange`]), so the request covers
+//! one more day on each side and the rest is filtered out. [`Series::list`]
+//! takes a range of instants, split into 30-day windows, and yields each
+//! sample in it once. [`Raw`] sends dates unchanged.
 //!
 //! # Known limitations
 //!
-//! - **Models.** They follow Oura's OpenAPI spec 1.43 and were checked against
-//!   its sandbox and one real account's year of data (2026-12-06), which
-//!   decoded without errors. A response that disagrees with the spec fails
-//!   with [`Error::Decode`]; [`Client::raw`] is the workaround.
+//! - **Models.** They follow Oura's OpenAPI spec 1.43. On 2026-12-06 every
+//!   endpoint was checked against one real account (one ring generation,
+//!   about a year of data): every document decoded, with no unknown field
+//!   or enum value beyond the `producer_timestamp` described on
+//!   [`HeartRate`](models::HeartRate) and
+//!   [`RingBatteryLevel`](models::RingBatteryLevel). The account had no `rest_mode_period`
+//!   and no `session` documents, so those two models are checked against
+//!   the spec and the sandbox only. Other accounts, rings or features may
+//!   send what that account did not; a response that disagrees with a model
+//!   fails with [`Error::Decode`], and [`Client::raw`] is the workaround.
+//! - **Scopes.** Spec 1.43 lists no scope for `daily_resilience`,
+//!   `ring_configuration` and `ring_battery_level`; production requires
+//!   [`oauth::Scope::Stress`] and [`oauth::Scope::RingConfiguration`], which
+//!   [`oauth::Scope::ALL`] includes.
+//! - **Sandbox.** Oura's sandbox answers every get-by-ID with HTTP 500 and has
+//!   no `personal_info`.
 //!
 //! # Endpoints
 //!

@@ -10,12 +10,11 @@ This is an unofficial project and is not affiliated with Oura Health Oy.
 [![crates.io](https://img.shields.io/crates/v/ouraring.svg)](https://crates.io/crates/ouraring)
 [![docs.rs](https://docs.rs/ouraring/badge.svg)](https://docs.rs/ouraring)
 
-Releases of the library go to crates.io as `ouraring`, starting with 0.1.0;
-the badges show the latest published version. 0.x: the API may change before 1.0,
-and the models were checked against Oura's OpenAPI spec 1.43 and its sandbox,
-not yet against production data. See the
-[known limitations](crates/ouraring#known-limitations-of-01).
-The command-line tool `ouraring-cli` is not published yet.
+Both crates are released on crates.io: the library as `ouraring` and, since
+0.2.0, the command-line tool as `ouraring-cli`. 0.x: the API may change before
+1.0. The models follow Oura's OpenAPI spec 1.43 and were checked against its
+sandbox and, on 2026-12-06, against one real account's year of data; see the
+[known limitations](crates/ouraring#known-limitations).
 
 ## Crates
 
@@ -27,51 +26,29 @@ The command-line tool `ouraring-cli` is not published yet.
 ## Command-line tool
 
 ```sh
-cargo install --git https://github.com/yoshiori/oura-rs ouraring-cli   # not on crates.io yet
+cargo install ouraring-cli
 ouraring --sandbox list daily_sleep   # Oura's fake-data sandbox, no account needed
 ```
 
-For your own data:
-
-1. Register an application at <https://cloud.ouraring.com/oauth/applications>
-   with the redirect URI `http://localhost:8765/callback` (or another
-   `http://localhost:<port>/<path>` URI; it must match exactly).
-2. Write its credentials to `~/.config/ouraring/client.env` (or
-   `$XDG_CONFIG_HOME/ouraring/client.env`) and `chmod 600` it. Environment
-   variables of the same names take precedence.
-
-   ```sh
-   OURA_CLIENT_ID=your-client-id
-   OURA_CLIENT_SECRET=your-client-secret
-   # Only if you registered a different redirect URI:
-   OURA_REDIRECT_URI=http://localhost:8765/callback
-   ```
-3. Log in once; the tokens go to `~/.config/ouraring/tokens.json` (mode 0600)
-   and are refreshed automatically.
+For your own data, register an Oura application with the redirect URI
+`http://localhost:8765/callback`, put its client ID and secret in
+`~/.config/ouraring/client.env`, and run `ouraring login` once;
+[`crates/ouraring-cli`](crates/ouraring-cli#setup-for-your-own-data) walks
+through it. Then:
 
 ```sh
-ouraring login                  # browser login, redirect received on 127.0.0.1:8765
-ouraring login --manual         # paste the redirect instead (containers, SSH)
 ouraring list daily_sleep --since 2026-11-01 --until 2026-11-07
 ouraring list heartrate --since 2026-11-01            # whole local days, 30-day windows
 ouraring get daily_sleep 8f9a5221-639e-4a85-81cb-4065ef23f979
 ouraring raw /v2/usercollection/daily_sleep start_date=2026-11-01
-ouraring logout                 # revoke at Oura and delete tokens.json
 ouraring sync --out ~/oura --since 2026-01-01   # local copy as JSON Lines
 ouraring sync --out ~/oura --quiet              # later: only what is new
+ouraring logout                 # revoke at Oura and delete tokens.json
 ```
 
-`sync` keeps a local copy for other tools to read: `<out>/<endpoint>.jsonl`
-for the daily collections and `ring_configuration` (one document per line,
-one line per `id`), `<out>/heartrate/YYYY-MM-DD.jsonl` and
-`<out>/ring_battery_level/YYYY-MM-DD.jsonl` per UTC day. Later runs refetch
-the last 7 days (series: 2 days) and merge. Files are replaced atomically,
-runs are locked against each other, and `personal_info` is never written.
-See [`crates/ouraring-cli`](crates/ouraring-cli#sync) for the details and a
-systemd timer.
-
-Output contract: `list` prints JSON Lines on stdout (one compact JSON document
-per line, with every field Oura sent); `get` and `raw` print one JSON document.
+`list` prints JSON Lines on stdout (one compact JSON document per line, with
+every field Oura sent); `get` and `raw` print one JSON document; `sync`
+writes files for other tools to read and never writes `personal_info`.
 Everything else goes to stderr. Exit status is 0 on success, 1 on failure and
 2 on invalid arguments. See [`crates/ouraring-cli`](crates/ouraring-cli) and
 `ouraring --help` for every option.
