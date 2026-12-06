@@ -86,6 +86,8 @@ until its first release.
 - `ouraring-cli`: `verify` reports `producer_timestamp` on `heartrate` and
   `ring_battery_level` as a "known field outside the spec", with its
   evidence, instead of an unknown field that fails the verdict.
+- `ouraring-cli`: `login --help` and the README say the redirect port (8765
+  by default) must be free and that `--manual` needs no local port.
 - `ouraring-cli`: `list` of a series prints, and `sync` stores and counts, a
   sample on a 30-day window boundary once.
 - `ouraring-cli`: `list --since A --until B` of a daily collection prints the

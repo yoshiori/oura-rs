@@ -432,6 +432,29 @@ async fn login_receives_the_redirect_on_the_local_port() {
     assert!(!page.contains(&verifiers[0]) && !page.contains(NEW_ACCESS));
 }
 
+/// A busy port (8765 by default) fails before the user approves anything,
+/// and the message names the way out.
+#[tokio::test]
+async fn login_on_a_busy_port_fails_before_showing_the_url() {
+    let server = MockServer::start().await;
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let sandbox = Sandbox::new(&server.uri()).with_app().env(
+        "OURA_REDIRECT_URI",
+        &format!("http://localhost:{port}/callback"),
+    );
+
+    let output = sandbox.run(&["login"]);
+
+    output.assert_failure(1, &format!("could not listen on 127.0.0.1:{port}"));
+    assert!(
+        output.stderr.contains("ouraring login --manual"),
+        "{output:#?}"
+    );
+    assert!(!output.stderr.contains("/oauth/authorize"), "{output:#?}");
+    drop(busy);
+}
+
 #[tokio::test]
 async fn login_on_the_local_port_rejects_another_state() {
     let server = MockServer::start().await;

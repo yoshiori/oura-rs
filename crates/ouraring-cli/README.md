@@ -59,8 +59,13 @@ does not know is requested as it is, with a warning.
 `--port` listens on another port than the redirect URI's (for port
 forwarding); `--timeout` (default 300 seconds) bounds the wait.
 
+The port must be free: if another program already listens on it (8765 with
+the default redirect URI), `login` fails before opening the browser. Stop that
+program, or use `--manual`.
+
 With `--manual`, open the printed URL anywhere, approve, and paste the address
-the browser was sent to (the page itself may fail to load).
+the browser was sent to (the page itself may fail to load). It needs no local
+port.
 
 ### `logout`
 

@@ -217,6 +217,25 @@ async fn non_json_error_bodies_become_api_errors() {
     );
 }
 
+/// Nothing relies on `scope` in a token response: Oura may leave it out.
+#[tokio::test]
+async fn a_token_response_without_scope_is_accepted() {
+    let server = MockServer::start().await;
+    Mock::given(path(TOKEN_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "new-access",
+            "token_type": "bearer",
+            "expires_in": 86400,
+            "refresh_token": "new-refresh",
+        })))
+        .mount(&server)
+        .await;
+
+    let tokens = app(&server).refresh(&RefreshToken::new("r")).await.unwrap();
+
+    assert_eq!(tokens.access_token(), &AccessToken::new("new-access"));
+}
+
 #[tokio::test]
 async fn malformed_success_bodies_are_decode_errors_without_the_body() {
     let server = MockServer::start().await;

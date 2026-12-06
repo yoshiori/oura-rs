@@ -64,9 +64,11 @@ pub enum Command {
     /// Opens Oura's authorization page and waits on 127.0.0.1 for the
     /// browser to come back to the redirect URI, which must therefore be an
     /// http://localhost or http://127.0.0.1 URI registered for the
-    /// application. With --manual, paste the address of the page the browser
-    /// was redirected to instead (for containers and remote shells; that page
-    /// may fail to load, only its address matters).
+    /// application. That port (8765 with the default redirect URI) must be
+    /// free on this machine. With --manual, paste the address of the page the
+    /// browser was redirected to instead (for containers, remote shells, or
+    /// when the port is taken; that page may fail to load, only its address
+    /// matters).
     Login {
         /// Paste the redirect instead of receiving it on a local port
         #[arg(long)]
