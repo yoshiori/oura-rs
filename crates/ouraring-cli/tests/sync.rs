@@ -833,6 +833,64 @@ async fn a_rejected_login_stops_the_run() {
     }
 }
 
+/// Oura answers a missing scope with 401; that is a problem of the endpoint,
+/// not of the login, so the other endpoints are still synced and the token
+/// is not refreshed.
+#[tokio::test]
+async fn a_missing_scope_fails_only_its_endpoint() {
+    let setup = Setup::new().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/daily_resilience")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "Token is not authorized access stress scope."
+        })))
+        .expect(1)
+        .mount(&setup.server)
+        .await;
+    for endpoint in ["ring_battery_level", "ring_configuration"] {
+        Mock::given(method("GET"))
+            .and(path(format!("{PREFIX}/{endpoint}")))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+                "detail": "Token is not authorized access ring_configuration scope."
+            })))
+            .expect(1)
+            .mount(&setup.server)
+            .await;
+    }
+    setup.mount_empty_fallback().await;
+
+    let output = setup.sync(&["--since", "2026-12-01"]);
+
+    output.assert_failure(
+        1,
+        "3 of 18 endpoints failed (daily_resilience, ring_battery_level, ring_configuration)",
+    );
+    assert!(
+        output.stderr.contains(
+            "ouraring: daily_resilience: failed: the Oura login was not granted the `stress` \
+             scope"
+        ),
+        "{output:#?}"
+    );
+    assert!(
+        output
+            .stderr
+            .contains("with this CLI, run `ouraring login` (its default scopes include `stress`)"),
+        "{output:#?}"
+    );
+    assert!(!output.stderr.contains("stopped after"), "{output:#?}");
+    for endpoint in SYNCED {
+        assert_eq!(setup.requests_to(endpoint).await.len(), 1, "{endpoint}");
+    }
+    assert!(setup.file("daily_sleep.jsonl").exists());
+}
+
 #[tokio::test]
 async fn sandbox_sync_uses_the_sandbox_paths() {
     let setup = Setup::new().await;

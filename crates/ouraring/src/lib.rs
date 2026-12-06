@@ -44,8 +44,9 @@
 //!   get by ID), and [`Raw`] for untyped JSON access to any path.
 //! - Lists are [`Pages`]: fetched lazily, following Oura's `next_token`.
 //! - Every failure is an [`Error`] whose message says what to do. HTTP 401
-//!   gives the [`TokenSource`] one chance to renew the token; HTTP 429 is
-//!   retried according to the [`RetryPolicy`].
+//!   gives the [`TokenSource`] one chance to renew the token, except when
+//!   Oura says the token lacks a scope ([`Error::InsufficientScope`]);
+//!   HTTP 429 is retried according to the [`RetryPolicy`].
 //! - Response types in [`models`] keep unknown fields and enum values instead
 //!   of failing on them.
 //! - [`oauth`] runs the OAuth2 login, stores the tokens and refreshes them

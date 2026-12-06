@@ -41,9 +41,19 @@ until its first release.
   (`ring_configuration`). Spec 1.43 does not list them, but the production API
   requires them for `daily_resilience` and for `ring_configuration` /
   `ring_battery_level` (observed 2026-12-06).
+- `ouraring`: `Error::InsufficientScope { scope: Option<oauth::Scope>, detail }`
+  (`status()` 401). Oura answers a token without the needed scope with HTTP
+  401 "Token is not authorized access <scope> scope.", which 0.1.0 reported as
+  `Unauthorized` after renewing the token for nothing (spending a single-use
+  refresh token). Such a 401 is now neither renewed nor retried, and its
+  message says to log in again granting the scope.
 
 ### Changed
 
+- `ouraring-cli`: `sync` and `verify` treat a missing scope as a failure of
+  that endpoint and go on with the next one; before, the 401 stopped the whole
+  run as if the login were rejected. The message says which login command
+  grants the scope, and verify's report names the scope.
 - `ouraring`: `Scope::ALL` also holds `Scope::Stress` and
   `Scope::RingConfiguration`, so a login that asks for `ALL` (and `ouraring
   login` without `--scopes`) can read every endpoint.

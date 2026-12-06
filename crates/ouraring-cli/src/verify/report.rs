@@ -55,7 +55,7 @@ pub struct EndpointReport {
     pub findings: Findings,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Status {
     Checked,
@@ -152,17 +152,26 @@ pub struct FieldModel {
 }
 
 /// Why a request failed, without Oura's message (which may quote input).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ErrorKind {
-    RateLimited { retry_after_seconds: Option<u64> },
+    RateLimited {
+        retry_after_seconds: Option<u64>,
+    },
     NotLoggedIn,
     LoginRejected,
+    /// HTTP 401 naming a scope the login lacks. The scope's name is API
+    /// vocabulary, kept only if it is token-shaped.
+    MissingScope {
+        scope: Option<EnumValue>,
+    },
     Forbidden,
     NotFound,
     BadRequest,
     Validation,
-    Http { status: u16 },
+    Http {
+        status: u16,
+    },
     Network,
     InvalidResponse,
     InvalidArgument,
@@ -181,6 +190,9 @@ impl ErrorKind {
             }
             // OAuth: the token endpoint refused to refresh the login.
             E::Unauthorized { .. } | E::OAuth { .. } => Self::LoginRejected,
+            E::InsufficientScope { scope, .. } => Self::MissingScope {
+                scope: scope.as_ref().map(|s| EnumValue::vet(s.as_str())),
+            },
             E::Forbidden { .. } => Self::Forbidden,
             E::NotFound { .. } => Self::NotFound,
             E::BadRequest { .. } => Self::BadRequest,
@@ -193,8 +205,9 @@ impl ErrorKind {
         }
     }
 
-    /// Whether every later request would fail the same way.
-    pub fn stops_the_run(self) -> bool {
+    /// Whether every later request would fail the same way. A missing scope
+    /// does not: other endpoints need other scopes.
+    pub fn stops_the_run(&self) -> bool {
         matches!(
             self,
             Self::RateLimited { .. } | Self::NotLoggedIn | Self::LoginRejected
@@ -215,6 +228,13 @@ impl fmt::Display for ErrorKind {
             Self::LoginRejected => {
                 f.write_str("the login was rejected (HTTP 401); run `ouraring login`")
             }
+            Self::MissingScope { scope: Some(scope) } => write!(
+                f,
+                "the login lacks the {scope} scope (HTTP 401); log in again granting it"
+            ),
+            Self::MissingScope { scope: None } => f.write_str(
+                "the login lacks a scope this endpoint needs (HTTP 401); log in again granting it",
+            ),
             Self::Forbidden => f.write_str(
                 "HTTP 403: the login lacks the scope for this data, or the membership has expired",
             ),
@@ -741,7 +761,7 @@ fn write_endpoint(out: &mut String, e: &EndpointReport) -> fmt::Result {
     let f = &e.findings;
     let requests = plural(e.requests, "request", "requests");
     let documents = plural(f.documents, "document", "documents");
-    match e.status {
+    match &e.status {
         Status::NotInTheSandbox => {
             return writeln!(out, "- {}: not in the sandbox, not checked", e.endpoint);
         }
@@ -978,6 +998,10 @@ mod tests {
         ];
         assert!(stopping.iter().all(|e| e.stops_the_run()));
         let continuing = [
+            ErrorKind::MissingScope {
+                scope: Some(EnumValue::vet("stress")),
+            },
+            ErrorKind::MissingScope { scope: None },
             ErrorKind::Forbidden,
             ErrorKind::NotFound,
             ErrorKind::Http { status: 500 },

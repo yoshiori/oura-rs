@@ -118,8 +118,11 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 
 1. Get a token from the `TokenSource`.
 2. `GET {base_url}{path}?{query}` with `Authorization: Bearer` and `User-Agent`.
-3. 401: call `renew(&rejected)` once; a different token is retried once,
-   otherwise `Error::Unauthorized`. A second 401 is never renewed again.
+3. 401: if its `detail` starts with "Token is not authorized" (Oura's answer
+   for a missing scope, matched loosely, scope = the word before "scope"),
+   `Error::InsufficientScope` with no renew and no retry. Otherwise call
+   `renew(&rejected)` once; a different token is retried once, otherwise
+   `Error::Unauthorized`. A second 401 is never renewed again.
 4. 429: if `Retry-After` parses as integer seconds, retries remain and the wait
    is at most `max_wait`, sleep and retry; otherwise `Error::RateLimited` with
    all five rate-limit headers.

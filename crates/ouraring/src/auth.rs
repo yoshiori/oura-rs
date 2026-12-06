@@ -124,7 +124,10 @@ pub trait TokenSource: Send + Sync + 'static {
     /// your own.
     fn access_token(&self) -> impl Future<Output = Result<AccessToken>> + Send;
 
-    /// Called once after the API rejected `rejected` with HTTP 401.
+    /// Called once after the API rejected `rejected` with HTTP 401. Not
+    /// called for a 401 that names a missing scope
+    /// ([`Error::InsufficientScope`](crate::Error::InsufficientScope)): a
+    /// renewed token would carry the same scopes.
     ///
     /// Return a different token to have the request retried once; `None` (the
     /// default) surfaces [`Error::Unauthorized`](crate::Error::Unauthorized).

@@ -545,6 +545,49 @@ async fn a_rate_limit_stops_the_run_and_says_what_to_rerun() {
 }
 
 #[tokio::test]
+async fn a_missing_scope_fails_its_endpoint_and_the_run_goes_on() {
+    let setup = Setup::new().await;
+    serve_clean(&setup).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/daily_resilience")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "Token is not authorized access stress scope."
+        })))
+        .expect(1)
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&setup.server)
+        .await;
+
+    let output = setup.verify("daily_resilience,daily_sleep");
+
+    assert_eq!(output.code(), Some(1), "{output:#?}");
+    assert_line(
+        &output,
+        "- daily_resilience: **failed** after 1 request: the login lacks the `stress` scope \
+         (HTTP 401); log in again granting it (0 documents seen before)",
+    );
+    assert_line(
+        &output,
+        "- daily_sleep: 2 documents in 1 request, all decode, no unknown fields, no unknown \
+         enum values",
+    );
+    assert!(!output.stdout.contains("**Stopped**"), "{}", output.stdout);
+    assert_contains(&output, "Verdict: INCOMPLETE");
+    let report = setup.report();
+    assert_eq!(report["verdict"], "incomplete");
+    assert_eq!(report["stopped"], Value::Null);
+    assert_eq!(
+        report["endpoints"][0]["status"],
+        json!({"status": "failed", "error": {"kind": "missing_scope", "scope": "stress"}})
+    );
+}
+
+#[tokio::test]
 async fn usage_errors() {
     let setup = Setup::new().await;
     let output = setup.sandbox.run(&["verify"]);

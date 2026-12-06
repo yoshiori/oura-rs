@@ -518,6 +518,32 @@ async fn unauthorized_twice_gives_up_without_a_third_request() {
     assert_eq!(requests(&server).await.len(), 2);
 }
 
+/// Oura answers a token without the needed scope with 401; renewing it
+/// would spend a single-use refresh token for a token with the same scopes.
+#[tokio::test]
+async fn a_missing_scope_is_neither_renewed_nor_retried() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v2/usercollection/daily_resilience"))
+        .respond_with(status_with_detail(
+            401,
+            "Token is not authorized access stress scope.",
+        ))
+        .mount(&server)
+        .await;
+    let (client, renewals) = renewing_client(&server);
+
+    let err = client.daily_resilience().list(..).all().await.unwrap_err();
+
+    assert!(
+        matches!(&err, Error::InsufficientScope { scope: Some(ouraring::oauth::Scope::Stress), detail, .. }
+            if detail == "Token is not authorized access stress scope."),
+        "{err:?}"
+    );
+    assert_eq!(err.status(), Some(401));
+    assert_eq!(renewals.load(Ordering::SeqCst), 0);
+    assert_eq!(requests(&server).await.len(), 1);
+}
+
 /// Hands back the rejected token itself, which must not be retried.
 struct SameTokenSource;
 

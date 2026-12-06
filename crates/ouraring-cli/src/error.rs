@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use ouraring::oauth::Scope;
+
 /// Exit code of a failed command (clap uses 2 for usage errors).
 pub const EXIT_FAILURE: u8 = 1;
 /// Exit code of a usage error, the same as clap's.
@@ -59,8 +61,37 @@ impl fmt::Display for CliError {
             ) => {
                 write!(f, "{error}; with this CLI, run `ouraring login`")
             }
+            Self::Oura(error @ ouraring::Error::InsufficientScope { scope, .. }) => {
+                write!(
+                    f,
+                    "{error}; with this CLI, {}",
+                    scope_remedy(scope.as_ref())
+                )
+            }
             Self::Oura(error) => write!(f, "{error}"),
         }
+    }
+}
+
+/// The login command that grants `scope`: plain `ouraring login` when its
+/// default asks for it, else one that names it with `--scopes`.
+fn scope_remedy(scope: Option<&Scope>) -> String {
+    match scope {
+        Some(scope) if Scope::ALL.contains(scope) => format!(
+            "run `ouraring login` (its default scopes include `{scope}`) and keep `{scope}` \
+             selected"
+        ),
+        Some(scope) => {
+            let mut names: Vec<&str> = Scope::ALL.iter().map(Scope::as_str).collect();
+            names.push(scope.as_str());
+            format!(
+                "run `ouraring login --scopes {}` and keep `{scope}` selected",
+                names.join(",")
+            )
+        }
+        None => "run `ouraring login`, adding the scope Oura names with --scopes if the \
+                 default scopes do not include it"
+            .to_owned(),
     }
 }
 
@@ -100,6 +131,24 @@ mod tests {
             "not logged in, or the Oura login has expired (no tokens are stored); \
              run `ouraring login`"
         );
+    }
+
+    #[test]
+    fn a_missing_scope_names_scopes_only_when_the_default_lacks_it() {
+        let default = scope_remedy(Some(&Scope::Stress));
+        assert!(default.starts_with("run `ouraring login` ("), "{default}");
+        assert!(!default.contains("--scopes "), "{default}");
+        let unknown = scope_remedy(Some(&Scope::from("sleep_debt")));
+        assert!(
+            unknown.starts_with("run `ouraring login --scopes email,personal,"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains(",ring_configuration,sleep_debt` and keep `sleep_debt` selected"),
+            "{unknown}"
+        );
+        let unnamed = scope_remedy(None);
+        assert!(unnamed.contains("with --scopes"), "{unnamed}");
     }
 
     #[test]

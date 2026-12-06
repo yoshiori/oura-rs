@@ -101,12 +101,12 @@ pub async fn run(
         let checked =
             check_endpoint(&mut fetcher, endpoint, options, series_range, &mut memo).await;
         let _ = writeln!(stderr, "ouraring: verify: {}", progress(&checked));
-        if let Status::Failed { error } = checked.status
+        if let Status::Failed { error } = &checked.status
             && error.stops_the_run()
         {
             stopped = Some(Stopped {
                 endpoint: endpoint.name,
-                error,
+                error: error.clone(),
                 not_attempted: options.endpoints[i + 1..].iter().map(|e| e.name).collect(),
             });
         }
@@ -171,7 +171,7 @@ pub async fn run(
 }
 
 fn progress(e: &EndpointReport) -> String {
-    match e.status {
+    match &e.status {
         Status::Checked => format!(
             "{}: {} in {}",
             e.endpoint,
