@@ -1,6 +1,8 @@
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::RangeBounds as _;
 
+use jiff::civil::Date;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -18,6 +20,17 @@ pub(crate) mod sealed {
 pub trait Document: sealed::Sealed + DeserializeOwned + Send + 'static {
     /// The collection name in the URL, such as `daily_sleep`.
     const PATH: &'static str;
+
+    /// The JSON field that holds the document's day: `day`, or `start_day`
+    /// for [`EnhancedTag`](crate::models::EnhancedTag) and
+    /// [`RestModePeriod`](crate::models::RestModePeriod). The same as
+    /// [`EndpointInfo::day_field`].
+    const DAY_FIELD: &'static str;
+
+    /// The day the document belongs to (the value of
+    /// [`DAY_FIELD`](Self::DAY_FIELD)), which
+    /// [`Collection::list`] filters on.
+    fn day(&self) -> Date;
 }
 
 /// A model served by a datetime series such as heart rate: listed by time
@@ -59,11 +72,40 @@ pub struct EndpointInfo {
     pub name: &'static str,
     /// How the endpoint is queried.
     pub kind: EndpointKind,
+    /// For a [`Collection`](EndpointKind::Collection), the JSON field that
+    /// holds a document's day ([`Document::DAY_FIELD`]): `day`, or
+    /// `start_day` for `enhanced_tag` and `rest_mode_period`. `None` for the
+    /// other kinds.
+    ///
+    /// Oura's `start_date` / `end_date` do not select documents by this day
+    /// on every endpoint (see [`DateRange`]); a tool that lists a collection
+    /// through [`Raw`] can filter on this field the way
+    /// [`Collection::list`] does.
+    pub day_field: Option<&'static str>,
 }
 
 const fn endpoint(name: &'static str, kind: EndpointKind) -> EndpointInfo {
-    EndpointInfo { name, kind }
+    let day_field = match kind {
+        EndpointKind::Collection => Some(DAY),
+        _ => None,
+    };
+    EndpointInfo {
+        name,
+        kind,
+        day_field,
+    }
 }
+
+const fn collection_with_day(name: &'static str, day_field: &'static str) -> EndpointInfo {
+    EndpointInfo {
+        name,
+        kind: EndpointKind::Collection,
+        day_field: Some(day_field),
+    }
+}
+
+const DAY: &str = "day";
+const START_DAY: &str = "start_day";
 
 /// Every endpoint under `/v2/usercollection` that this crate has a typed
 /// [`Client`] method for, in alphabetical order of the path.
@@ -77,10 +119,10 @@ pub const ENDPOINTS: &[EndpointInfo] = &[
     endpoint("daily_sleep", EndpointKind::Collection),
     endpoint("daily_spo2", EndpointKind::Collection),
     endpoint("daily_stress", EndpointKind::Collection),
-    endpoint("enhanced_tag", EndpointKind::Collection),
+    collection_with_day("enhanced_tag", START_DAY),
     endpoint("heartrate", EndpointKind::Series),
     endpoint("personal_info", EndpointKind::Single),
-    endpoint("rest_mode_period", EndpointKind::Collection),
+    collection_with_day("rest_mode_period", START_DAY),
     endpoint("ring_battery_level", EndpointKind::Series),
     endpoint("ring_configuration", EndpointKind::Listing),
     endpoint("session", EndpointKind::Collection),
@@ -110,19 +152,30 @@ impl<T> Collection<T> {
 }
 
 impl<T: Document> Collection<T> {
-    /// Lists documents in a date range.
+    /// Lists the documents whose day ([`Document::day`]) is in `range`, with
+    /// Rust's range semantics: `a..=b` includes day `b`, `a..b` does not.
     ///
-    /// The bounds are sent verbatim as `start_date` / `end_date`, so
-    /// `a..=b` sends `end_date=b`. Oura's sandbox excludes the `end_date`
-    /// day; production behaviour is not yet verified, and this conversion may
-    /// change before 1.0 (see [`DateRange`]). With neither bound (`..`) no
-    /// dates are sent and Oura chooses the default range.
+    /// Oura's `start_date` / `end_date` do not mean that on every endpoint
+    /// (see [`DateRange`]), so the request covers one more day on each
+    /// bounded side and the documents outside `range` are dropped; a page
+    /// may therefore be empty although more follow. With neither bound
+    /// (`..`) no dates are sent, Oura chooses the range, and nothing is
+    /// dropped. An empty range (`b..=a` with `a < b`) sends no request and
+    /// yields nothing.
+    ///
+    /// The first call on the returned [`Pages`] fails with
+    /// [`Error::InvalidArgument`], without a request, if a bound is
+    /// [`Date::MIN`] or [`Date::MAX`], since the day beyond it cannot be
+    /// requested.
     pub fn list(&self, range: impl Into<DateRange>) -> Pages<T> {
-        Pages::new(
-            self.client.clone(),
-            self.client.typed_path(T::PATH),
-            vec![range.into().to_query()],
-        )
+        let range = range.into();
+        let path = self.client.typed_path(T::PATH);
+        match range.widened_query() {
+            Ok(Some(query)) => Pages::new(self.client.clone(), path, vec![query])
+                .filtered(move |document: &T| range.contains(&document.day())),
+            Ok(None) => Pages::new(self.client.clone(), path, Vec::new()),
+            Err(error) => Pages::failed(self.client.clone(), error),
+        }
     }
 
     /// Fetches one document by its ID.
@@ -282,6 +335,14 @@ impl Raw {
     /// Lists a collection, following `next_token`, yielding each element of
     /// `data`. The same path rules as [`get`](Self::get) apply; a bad path is
     /// returned by the first call on the returned [`Pages`].
+    ///
+    /// The query is sent verbatim and nothing is filtered, unlike
+    /// [`Collection::list`]. So `start_date` / `end_date` mean whatever Oura
+    /// makes of them: in production most collections include both days, but
+    /// `daily_activity` and `sleep` answer as if shifted by one day, and the
+    /// sandbox excludes the `end_date` day (see [`DateRange`]). To get the
+    /// documents of some days, ask for one more day on each side and keep
+    /// those whose [`EndpointInfo::day_field`] is in range.
     pub fn list(&self, path: &str, query: &[(&str, &str)]) -> Pages<serde_json::Value> {
         match validate_raw_path(path) {
             Ok(()) => Pages::new(
@@ -381,6 +442,44 @@ impl fmt::Debug for Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `EndpointInfo::day_field` is what the typed models filter on.
+    #[test]
+    fn the_table_and_the_models_agree_on_the_day_field() {
+        use crate::models::*;
+        fn of<T: Document>() -> (&'static str, &'static str) {
+            (T::PATH, T::DAY_FIELD)
+        }
+        let typed = [
+            of::<DailyActivity>(),
+            of::<DailyCardiovascularAge>(),
+            of::<DailyReadiness>(),
+            of::<DailyResilience>(),
+            of::<DailySleep>(),
+            of::<DailySpo2>(),
+            of::<DailyStress>(),
+            of::<EnhancedTag>(),
+            of::<RestModePeriod>(),
+            of::<Session>(),
+            of::<Sleep>(),
+            of::<SleepTime>(),
+            of::<Tag>(),
+            of::<Vo2Max>(),
+            of::<Workout>(),
+        ];
+        let table: Vec<(&str, &str)> = ENDPOINTS
+            .iter()
+            .filter_map(|e| e.day_field.map(|field| (e.name, field)))
+            .collect();
+        assert_eq!(table, typed);
+        assert_eq!(
+            ENDPOINTS
+                .iter()
+                .filter(|e| e.kind == EndpointKind::Collection)
+                .count(),
+            typed.len()
+        );
+    }
 
     #[test]
     fn document_ids_are_allow_listed() {

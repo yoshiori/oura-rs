@@ -71,4 +71,4 @@ string_enum! {
 }
 
 impl_extra!(SleepTime, SleepTimeWindow);
-document!(SleepTime, "sleep_time");
+document!(SleepTime, "sleep_time", day);

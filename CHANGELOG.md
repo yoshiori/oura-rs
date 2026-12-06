@@ -50,6 +50,25 @@ until its first release.
 
 ### Changed
 
+- `ouraring` (breaking): `Collection::list(range)` returns exactly the
+  documents whose day is in `range`, with Rust's range semantics (`a..=b`
+  includes `b`, `a..b` does not). 0.1.0 sent the bounds as `start_date` /
+  `end_date` unchanged, which production treats differently per endpoint (most
+  include both days; `daily_activity` and `sleep` are shifted by one day) and
+  the sandbox excludes `end_date`. The request now covers one more day on each
+  bounded side and the documents outside the range are dropped, so a page can
+  be empty while more follow. An empty range sends no request; a bound at
+  `Date::MIN` / `Date::MAX` is `Error::InvalidArgument`. `Raw` is unchanged.
+- `ouraring` (breaking): `DateRange` holds `Bound`s and implements
+  `RangeBounds<Date>`; `DateRange::new(start: Bound<Date>, end: Bound<Date>)`
+  replaces `new(Option<Date>, Option<Date>)`, and `start()` / `end()` give way
+  to `start_bound()` / `end_bound()`. New conversions from `Range<Date>`,
+  `RangeTo<Date>` and `(Bound<Date>, Bound<Date>)`.
+- `ouraring`: the sealed `Document` trait has `DAY_FIELD` and
+  `fn day(&self) -> Date`, and `EndpointInfo` has
+  `day_field: Option<&'static str>`: the field `Collection::list` filters on
+  (`day`, or `start_day` for `enhanced_tag` and `rest_mode_period`).
+
 - `ouraring-cli`: `sync` and `verify` treat a missing scope as a failure of
   that endpoint and go on with the next one; before, the 401 stopped the whole
   run as if the login were rejected. The message says which login command

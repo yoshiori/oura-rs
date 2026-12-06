@@ -21,4 +21,4 @@ pub struct DailyCardiovascularAge {
 }
 
 impl_extra!(DailyCardiovascularAge);
-document!(DailyCardiovascularAge, "daily_cardiovascular_age");
+document!(DailyCardiovascularAge, "daily_cardiovascular_age", day);

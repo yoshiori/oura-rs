@@ -767,6 +767,55 @@ fn endpoint_table_matches_the_spec() {
     );
 }
 
+/// The schema of one element of a list endpoint's `data`.
+fn list_item_schema<'s>(spec: &'s Value, name: &str) -> &'s Value {
+    let response = &spec["paths"][format!("/v2/usercollection/{name}")]["get"]["responses"]["200"]
+        ["content"]["application/json"]["schema"];
+    let list = response
+        .get("anyOf")
+        .map_or(response, |alternatives| &alternatives[0]);
+    let list_name = ref_name(list).unwrap_or_else(|| panic!("{name}: no list schema"));
+    let item = &schemas(spec)[list_name]["properties"]["data"]["items"];
+    let item_name = ref_name(item).unwrap_or_else(|| panic!("{name}: no item schema"));
+    &schemas(spec)[item_name]
+}
+
+/// `EndpointInfo::day_field` (what `Collection::list` filters on) is set for
+/// collections only, and names a required, non-null date of the document.
+#[test]
+fn day_fields_are_required_dates_of_the_documents() {
+    let spec = load_spec();
+    let mut problems = Vec::new();
+    for endpoint in ENDPOINTS {
+        let Some(field) = endpoint.day_field else {
+            if endpoint.kind == EndpointKind::Collection {
+                problems.push(format!(
+                    "{}: a collection without a day_field",
+                    endpoint.name
+                ));
+            }
+            continue;
+        };
+        if endpoint.kind != EndpointKind::Collection {
+            problems.push(format!("{}: day_field on a non-collection", endpoint.name));
+            continue;
+        }
+        let item = list_item_schema(&spec, endpoint.name);
+        let required = item["required"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|p| p == field));
+        let property = &item["properties"][field];
+        let is_date = ref_name(property) == Some("ISODate") || property["format"] == "date";
+        if !required || !is_date {
+            problems.push(format!(
+                "{}.{field}: not a required, non-null date ({property})",
+                endpoint.name
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
+}
+
 #[test]
 fn request_bodies_match_the_spec() {
     let spec = load_spec();

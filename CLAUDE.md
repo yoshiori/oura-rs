@@ -142,7 +142,18 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 
 Typed endpoints build their path as `<prefix>/<T::PATH>`, where the prefix is
 `/v2/usercollection` or, in sandbox mode, `/v2/sandbox/usercollection`.
-`Raw` sends the path it is given verbatim. `Series::list` splits `[start, end)`
+`Raw` sends the path and query it is given verbatim and filters nothing.
+
+`Collection::list(range)` means "the documents whose `Document::day()` is in
+`range`", with Rust's range semantics (`DateRange` implements `RangeBounds`).
+Oura's bounds differ per endpoint (production 2026-12-06: most include both
+`start_date` and `end_date`; `daily_activity` and `sleep` are shifted by one
+day, apparently filtering on a UTC instant; the sandbox excludes `end_date`),
+so the request is one day wider on each bounded side
+(`DateRange::widened_query`) and `Pages` drops the documents outside `range`
+(`Pages::filtered`); a page can be empty while more follow, and `next_token`
+is Oura's. An empty range sends nothing; a bound at `Date::MIN` / `MAX` is
+`Error::InvalidArgument`. `Series::list` splits `[start, end)`
 into windows of at most 30 days that share boundaries (`[a,b],[b,c]`); nothing
 is deduplicated until real data shows whether Oura's end bound is inclusive.
 
@@ -153,9 +164,12 @@ Every `/v2/usercollection/*` endpoint of spec 1.43 is implemented. For a new one
 1. Read the schema in `spec/openapi-<version>.json` (use `node -e`; there is no python).
 2. Add `models/<name>.rs` and re-export the types from `models/mod.rs`.
 3. Implement `Document` (date collection), `Sample` (datetime series) or `Record`
-   (listed without a range) with `document!` / `sample!` / `record!(Type, "path")`.
+   (listed without a range) with `document!(Type, "path", day_field)` /
+   `sample!` / `record!(Type, "path")`. The day field is the document's
+   required date (`day`, or `start_day`).
 4. Add the `Client` method returning `Collection<T>`, `Series<T>` or `Listing<T>`,
-   and its row in `ENDPOINTS` (`endpoint.rs`) and in the crate docs' endpoint table.
+   and its row in `ENDPOINTS` (`endpoint.rs`, with the same `day_field`; a unit
+   test lists every `Document` type) and in the crate docs' endpoint table.
 5. Map each new schema in `tests/spec_conformance.rs` (`models()`) and add its
    `Model` impl in `tests/model_walk/mod.rs`, listing the fields that hold structs or enums;
    do the same in the CLI's `src/verify/model.rs` (its tests fail until you do).

@@ -42,4 +42,4 @@ pub struct RestModeEpisode {
 }
 
 impl_extra!(RestModePeriod, RestModeEpisode);
-document!(RestModePeriod, "rest_mode_period");
+document!(RestModePeriod, "rest_mode_period", start_day);

@@ -33,4 +33,4 @@ pub struct Spo2AggregatedValues {
 }
 
 impl_extra!(DailySpo2, Spo2AggregatedValues);
-document!(DailySpo2, "daily_spo2");
+document!(DailySpo2, "daily_spo2", day);

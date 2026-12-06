@@ -1,6 +1,10 @@
-use std::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeToInclusive};
+use std::ops::{
+    Bound, Range, RangeBounds, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive,
+};
 
 use jiff::{SignedDuration, Timestamp, civil::Date};
+
+use crate::{Error, Result};
 
 /// The longest time range Oura accepts in one datetime-series request.
 ///
@@ -8,14 +12,20 @@ use jiff::{SignedDuration, Timestamp, civil::Date};
 /// endtime has to be less than or equal to 30 days").
 pub(crate) const MAX_SERIES_WINDOW: SignedDuration = SignedDuration::from_hours(30 * 24);
 
-/// Optional `start_date` / `end_date` bounds for a date collection.
+/// The days a [date collection](crate::Collection) is listed for, with Rust's
+/// range semantics: `a..=b` includes day `b`, `a..b` does not, and either
+/// end may be open.
 ///
-/// Both bounds are sent to the API verbatim as `YYYY-MM-DD`; this crate does
-/// not adjust them, so `a..=b` sends `end_date=b`. Oura's sandbox excludes the
-/// `end_date` day; whether the production API does is not yet verified, and
-/// this conversion may change before 1.0. With no bounds
-/// ([`DateRange::default()`] or `..`) neither parameter is sent and Oura
-/// chooses the default range.
+/// [`Collection::list`](crate::Collection::list) returns exactly the
+/// documents whose day ([`Document::day`](crate::Document::day)) is in the
+/// range. Oura's own bounds cannot be used for that as they are: in
+/// production most collections include both `start_date` and `end_date`,
+/// but `daily_activity` and `sleep` answer as if shifted by one day (for an
+/// account in UTC+9, `[20, 22]` returned days 21 and 22), and the sandbox
+/// excludes the `end_date` day everywhere (observed 2026-12-06). So the
+/// request asks for one more day on each bounded side and the documents are
+/// filtered by their day. A bound that is open stays open: with `..`
+/// neither `start_date` nor `end_date` is sent, and Oura chooses the range.
 ///
 /// Build one from a Rust range of [`jiff::civil::Date`]s:
 ///
@@ -24,71 +34,128 @@ pub(crate) const MAX_SERIES_WINDOW: SignedDuration = SignedDuration::from_hours(
 /// use ouraring::DateRange;
 ///
 /// let week: DateRange = (date(2026, 11, 1)..=date(2026, 11, 7)).into();
+/// let same_week: DateRange = (date(2026, 11, 1)..date(2026, 11, 8)).into();
 /// let since: DateRange = (date(2026, 11, 1)..).into();
 /// let until: DateRange = (..=date(2026, 11, 7)).into();
+/// let before: DateRange = (..date(2026, 11, 8)).into();
 /// let oura_default: DateRange = (..).into();
-/// # let _ = (week, since, until, oura_default);
+/// assert!(std::ops::RangeBounds::contains(&week, &date(2026, 11, 7)));
+/// # let _ = (same_week, since, until, before, oura_default);
 /// ```
-///
-/// There is deliberately no `From<Range<Date>>` (`a..b`) yet: which Rust range
-/// maps onto `end_date` without date arithmetic depends on whether production
-/// Oura includes the `end_date` day, which is not yet known.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DateRange {
-    start: Option<Date>,
-    end: Option<Date>,
+    start: Bound<Date>,
+    end: Bound<Date>,
 }
 
 impl DateRange {
-    /// Creates a range from optional bounds.
-    pub fn new(start: Option<Date>, end: Option<Date>) -> Self {
+    /// Creates a range from its bounds, as [`RangeBounds`] describes them.
+    pub fn new(start: Bound<Date>, end: Bound<Date>) -> Self {
         Self { start, end }
     }
 
-    /// The `start_date` bound, if any.
-    pub fn start(&self) -> Option<Date> {
-        self.start
-    }
-
-    /// The `end_date` bound, if any.
-    pub fn end(&self) -> Option<Date> {
-        self.end
-    }
-
-    pub(crate) fn to_query(self) -> Vec<(String, String)> {
+    /// The `start_date` / `end_date` query for this range, one day wider on
+    /// each bounded side; `None` if the range holds no day, so nothing needs
+    /// to be requested.
+    pub(crate) fn widened_query(&self) -> Result<Option<Vec<(String, String)>>> {
+        let first = match self.start {
+            Bound::Included(day) => Some(day),
+            Bound::Excluded(day) => match day.tomorrow() {
+                Ok(next) => Some(next),
+                Err(_) => return Ok(None),
+            },
+            Bound::Unbounded => None,
+        };
+        let last = match self.end {
+            Bound::Included(day) => Some(day),
+            Bound::Excluded(day) => match day.yesterday() {
+                Ok(previous) => Some(previous),
+                Err(_) => return Ok(None),
+            },
+            Bound::Unbounded => None,
+        };
+        if let (Some(first), Some(last)) = (first, last)
+            && first > last
+        {
+            return Ok(None);
+        }
         let mut query = Vec::new();
-        if let Some(start) = self.start {
+        if let Some(first) = first {
+            let start = first.yesterday().map_err(|_| out_of_range(first))?;
             query.push(("start_date".to_owned(), start.to_string()));
         }
-        if let Some(end) = self.end {
+        if let Some(last) = last {
+            let end = last.tomorrow().map_err(|_| out_of_range(last))?;
             query.push(("end_date".to_owned(), end.to_string()));
         }
-        query
+        Ok(Some(query))
+    }
+}
+
+fn out_of_range(day: Date) -> Error {
+    Error::invalid_argument(format!(
+        "the date range reaches {day}, the edge of the dates this crate can represent, so the \
+         day beyond it cannot be requested; pass a range of real dates"
+    ))
+}
+
+impl Default for DateRange {
+    /// No bounds (`..`): Oura chooses the range.
+    fn default() -> Self {
+        Self::new(Bound::Unbounded, Bound::Unbounded)
+    }
+}
+
+impl RangeBounds<Date> for DateRange {
+    fn start_bound(&self) -> Bound<&Date> {
+        self.start.as_ref()
+    }
+
+    fn end_bound(&self) -> Bound<&Date> {
+        self.end.as_ref()
+    }
+}
+
+impl From<Range<Date>> for DateRange {
+    fn from(range: Range<Date>) -> Self {
+        Self::new(Bound::Included(range.start), Bound::Excluded(range.end))
     }
 }
 
 impl From<RangeInclusive<Date>> for DateRange {
     fn from(range: RangeInclusive<Date>) -> Self {
         let (start, end) = range.into_inner();
-        Self::new(Some(start), Some(end))
+        Self::new(Bound::Included(start), Bound::Included(end))
     }
 }
 
 impl From<RangeFrom<Date>> for DateRange {
     fn from(range: RangeFrom<Date>) -> Self {
-        Self::new(Some(range.start), None)
+        Self::new(Bound::Included(range.start), Bound::Unbounded)
+    }
+}
+
+impl From<RangeTo<Date>> for DateRange {
+    fn from(range: RangeTo<Date>) -> Self {
+        Self::new(Bound::Unbounded, Bound::Excluded(range.end))
     }
 }
 
 impl From<RangeToInclusive<Date>> for DateRange {
     fn from(range: RangeToInclusive<Date>) -> Self {
-        Self::new(None, Some(range.end))
+        Self::new(Bound::Unbounded, Bound::Included(range.end))
     }
 }
 
 impl From<RangeFull> for DateRange {
     fn from(_: RangeFull) -> Self {
         Self::default()
+    }
+}
+
+impl From<(Bound<Date>, Bound<Date>)> for DateRange {
+    fn from((start, end): (Bound<Date>, Bound<Date>)) -> Self {
+        Self::new(start, end)
     }
 }
 
@@ -276,21 +343,98 @@ mod tests {
         assert_eq!(DateTimeRange::new(end, start).windows().count(), 0);
     }
 
+    fn dates(query: Option<Vec<(String, String)>>) -> Option<Vec<String>> {
+        query.map(|q| q.into_iter().map(|(k, v)| format!("{k}={v}")).collect())
+    }
+
+    fn widened(range: impl Into<DateRange>) -> Option<Vec<String>> {
+        dates(range.into().widened_query().unwrap())
+    }
+
     #[test]
-    fn date_range_conversions_pass_bounds_verbatim() {
+    fn date_ranges_have_rust_range_semantics() {
         let a = date(2026, 11, 1);
         let b = date(2026, 11, 7);
-        assert_eq!(DateRange::from(a..=b), DateRange::new(Some(a), Some(b)));
-        assert_eq!(DateRange::from(a..), DateRange::new(Some(a), None));
-        assert_eq!(DateRange::from(..=b), DateRange::new(None, Some(b)));
-        assert_eq!(DateRange::from(..), DateRange::default());
+        let contains = |r: DateRange, d: Date| r.contains(&d);
+        let cases: [(DateRange, [bool; 4]); 7] = [
+            // Contains the day before a, a, b, the day after b?
+            ((a..=b).into(), [false, true, true, false]),
+            ((a..b).into(), [false, true, false, false]),
+            ((a..).into(), [false, true, true, true]),
+            ((..b).into(), [true, true, false, false]),
+            ((..=b).into(), [true, true, true, false]),
+            ((..).into(), [true, true, true, true]),
+            (
+                (Bound::Excluded(a), Bound::Included(b)).into(),
+                [false, false, true, false],
+            ),
+        ];
+        let days = [a.yesterday().unwrap(), a, b, b.tomorrow().unwrap()];
+        for (range, expected) in cases {
+            let found = days.map(|d| contains(range, d));
+            assert_eq!(found, expected, "{range:?}");
+        }
+        assert_eq!(DateRange::default(), DateRange::from(..));
+    }
+
+    #[test]
+    fn the_request_is_one_day_wider_on_each_bounded_side() {
+        let a = date(2026, 11, 1);
+        let b = date(2026, 11, 7);
+        let both = Some(vec![
+            "start_date=2026-10-31".to_owned(),
+            "end_date=2026-11-08".to_owned(),
+        ]);
+        assert_eq!(widened(a..=b), both);
+        assert_eq!(widened(a..date(2026, 11, 8)), both);
         assert_eq!(
-            DateRange::from(a..=b).to_query(),
-            vec![
-                ("start_date".to_owned(), "2026-11-01".to_owned()),
-                ("end_date".to_owned(), "2026-11-07".to_owned()),
-            ]
+            widened((Bound::Excluded(date(2026, 10, 31)), Bound::Included(b))),
+            both
         );
-        assert!(DateRange::default().to_query().is_empty());
+        assert_eq!(widened(a..), Some(vec!["start_date=2026-10-31".to_owned()]));
+        assert_eq!(widened(..=b), Some(vec!["end_date=2026-11-08".to_owned()]));
+        assert_eq!(widened(..b), Some(vec!["end_date=2026-11-07".to_owned()]));
+        assert_eq!(widened(..), Some(vec![]));
+        assert_eq!(
+            widened(a..=a),
+            Some(vec![
+                "start_date=2026-10-31".to_owned(),
+                "end_date=2026-11-02".to_owned()
+            ])
+        );
+    }
+
+    #[test]
+    fn empty_date_ranges_request_nothing() {
+        let a = date(2026, 11, 1);
+        let b = date(2026, 11, 7);
+        assert_eq!(widened(a..a), None);
+        assert_eq!(widened(b..=a), None);
+        assert_eq!(widened(b..a), None);
+        assert_eq!(widened(..Date::MIN), None);
+        assert_eq!(
+            widened((Bound::Excluded(Date::MAX), Bound::Unbounded)),
+            None
+        );
+        assert_eq!(
+            widened((Bound::Excluded(a), Bound::Excluded(a.tomorrow().unwrap()))),
+            None
+        );
+    }
+
+    #[test]
+    fn widening_past_the_representable_dates_is_an_invalid_argument() {
+        for range in [
+            DateRange::from(Date::MIN..=date(2026, 11, 1)),
+            DateRange::from(date(2026, 11, 1)..=Date::MAX),
+            DateRange::from(Date::MIN..),
+            DateRange::from(..=Date::MAX),
+        ] {
+            let error = range.widened_query().unwrap_err();
+            assert!(
+                matches!(&error, Error::InvalidArgument { message } if message.contains("edge of the dates")),
+                "{range:?}: {error:?}"
+            );
+        }
     }
 }

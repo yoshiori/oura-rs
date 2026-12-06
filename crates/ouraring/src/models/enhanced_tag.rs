@@ -35,4 +35,4 @@ pub struct EnhancedTag {
 }
 
 impl_extra!(EnhancedTag);
-document!(EnhancedTag, "enhanced_tag");
+document!(EnhancedTag, "enhanced_tag", start_day);

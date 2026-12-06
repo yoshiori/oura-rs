@@ -8,7 +8,7 @@ Typed async Rust client for the [Oura Ring API v2](https://cloud.ouraring.com/v2
 This is an unofficial project and is not affiliated with Oura Health Oy.
 
 **Status:** 0.x: the API may change before 1.0. The models were checked against
-Oura's OpenAPI spec 1.43 and its sandbox, not yet against production data.
+Oura's OpenAPI spec 1.43, its sandbox and one real account's data.
 
 ## Install
 
@@ -27,10 +27,8 @@ use ouraring::{Client, jiff::civil::date};
 #[tokio::main]
 async fn main() -> ouraring::Result<()> {
     let client = Client::sandbox();
-    // Sent as start_date=2026-11-01 and end_date=2026-11-08. The sandbox
-    // leaves out the end_date day, so ending a day late covers 1 to 7 November
-    // whichever way Oura treats it (see "Known limitations").
-    let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 8));
+    // The documents of 1 to 7 November, both included.
+    let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 7));
     while let Some(day) = days.next().await? {
         println!("{} {:?}", day.day, day.score);
     }
@@ -55,14 +53,20 @@ the [`oauth` module](https://docs.rs/ouraring/latest/ouraring/oauth/).
 - One token renewal on HTTP 401, `Retry-After` handling on HTTP 429, and errors
   that say what to do.
 
-## Known limitations of 0.1
+## Date ranges
 
-- Date ranges: `list(a..=b)` sends `start_date=a` and `end_date=b` unchanged.
-  Oura's sandbox excludes the `end_date` day; production behaviour is not yet
-  verified, and this conversion may change before 1.0.
-- The models are not yet verified against production data. A response that
-  disagrees with the spec fails with `Error::Decode`; `Client::raw()` is the
-  workaround.
+`list(a..=b)` returns the documents whose day is `a` to `b`, and `list(a..b)`
+leaves out day `b`, as Rust ranges do. Oura's own `start_date` / `end_date`
+differ between endpoints (most include both days, `daily_activity` and `sleep`
+are shifted by one, the sandbox leaves out the `end_date` day), so the client
+asks for one more day on each side and keeps the documents of the range.
+`raw()` sends dates unchanged.
+
+## Known limitations
+
+- The models follow Oura's OpenAPI spec 1.43. One real account's year of data
+  decoded without errors, but a response that disagrees with the spec fails
+  with `Error::Decode`; `Client::raw()` is the workaround.
 
 ## Requirements
 
