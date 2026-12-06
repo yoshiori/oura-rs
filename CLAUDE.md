@@ -410,6 +410,88 @@ fill every field of every endpoint (from the library's fixtures) with canary
 values, also in fields that fail to decode, and assert none reaches stdout,
 stderr or the report file.
 
+## CLI conventions shared with withings-cli
+
+`withings-cli` (binary `withings`, repository withings-cli) and `ouraring-cli`
+(binary `ouraring`, repository oura-rs) follow one contract, so that scripts,
+timers and agents can treat them alike. The same text is kept in both
+repositories' CLAUDE.md; change it in both. `<bin>` is `withings` or
+`ouraring`, `<BIN>` is `WITHINGS` or `OURARING`.
+
+- **Commands.** `login` and `logout` manage the login; `raw` calls any API path
+  or action with `key=value` parameters and prints the response as one JSON
+  document (pretty when stdout is a terminal, compact otherwise).
+- **Days.** `--since` and `--until` take a day written exactly `YYYY-MM-DD`
+  (anything else is a usage error). Unless a command is listed below as
+  different, they are days in the local time zone, both included, `--until`
+  defaults to today and `--since` to 6 days before `--until`: the default is
+  the last 7 days, today included. `--since` after `--until` is a usage
+  error.
+- **Output.** Data, and only data, goes to stdout; listings default to JSON
+  Lines (one compact JSON object per line, flushed per page or batch).
+  Everything else goes to stderr: errors and warnings as
+  `<bin>: <what happened>; <what to do>` (warnings as `<bin>: warning: ...`),
+  and prompts and progress messages.
+- **Exit status.** 0 on success, 1 on any failure, 2 on invalid arguments
+  (clap's own errors and the CLI's usage errors alike), decided before any
+  request is sent where possible.
+- **Closed pipe.** A closed stdout (`<bin> ... | head`) ends output quietly
+  with exit status 0.
+- **Configuration.** `client.env` (`KEY=value` lines, `#` comments, optional
+  quotes; a malformed line is an error naming its line number, never its
+  content) and `tokens.json` live in `$XDG_CONFIG_HOME/<bin>` (a relative
+  `XDG_CONFIG_HOME` is ignored), else `~/.config/<bin>`. `client.env` holds
+  the application's `<SERVICE>_CLIENT_ID`, `<SERVICE>_CLIENT_SECRET` and
+  optional `<SERVICE>_REDIRECT_URI`, where `<SERVICE>` is `WITHINGS` or
+  `OURA` (not `OURARING`); environment variables of the same names win over
+  the file. A `client.env` that other users can read or write gets a
+  warning. `tokens.json` is mode 0600, written atomically, with a
+  `tokens.json.lock` so processes refresh one at a time; new tokens are
+  saved before they are used. `logout` deletes both files.
+- **Login.** The default redirect URI is `http://localhost:8765/callback`.
+  `login` binds `127.0.0.1` before it shows the URL (a busy port fails at
+  once), opens a browser unless `<BIN>_NO_BROWSER` is set to a non-empty
+  value, and takes `--port`, `--timeout` (default 300 seconds) and `--scopes`
+  (comma-separated; an unknown name is requested as is, with a warning).
+  `login --manual` reads the redirect from stdin instead. It also accepts a
+  paste that lost the start of the address up to and including `code=`
+  (`<code>&state=...`): only a first item without `=` is taken as the code,
+  and only when there is no `code` parameter. The redirect's `state` is
+  checked before its `error` and `code`, so a forged error redirect is a
+  state mismatch (RFC 6749 §10.12).
+- **Testing overrides.** `<BIN>_API_BASE_URL`, `<BIN>_AUTHORIZE_URL`,
+  `<BIN>_TOKEN_URL` (and any other endpoint URL), `<BIN>_NO_BROWSER` and
+  `<BIN>_NOW` (an RFC 3339 instant) exist for the integration tests. They are
+  read from the environment only, never from `client.env`.
+- **Secrets.** Tokens, the client secret, authorization codes (and PKCE
+  verifiers) are never printed, not even in an error message. The
+  integration tests check every run's output for the tokens and the client
+  secret, and the login tests also for the code (and verifier).
+- **Tests.** Integration tests run the built binary (`CARGO_BIN_EXE_<bin>`)
+  with a cleared environment, `HOME` / `XDG_CONFIG_HOME` in a temporary
+  directory, the clock pinned with `<BIN>_NOW` where the run depends on it,
+  every URL pointed at a `wiremock` server, and a timeout on every run. They
+  never reach the real API, except `ouraring`'s `#[ignore]`d tests, which
+  talk to Oura's sandbox and run only when asked for.
+
+Deliberate differences, each because of the API behind the tool:
+
+- `withings` keeps `-f jsonl|json|table` (default `jsonl`; `ouraring` prints
+  JSON Lines only and has no table) and named data commands (`measure`,
+  `activity`, `sleep`, `workouts`, `sleep-detail`, `intraday`) instead of
+  `list <endpoint>`, because every Withings service takes different parameters.
+  `measure` has no default range (no days means the whole history).
+- `withings` has no `sync`; `ouraring sync` keeps a local copy. It takes only
+  `--since` (required on a first run), otherwise starts from what is stored,
+  and files time series by UTC day. The hidden `ouraring verify` requires
+  `--since`.
+- `withings` has no PKCE and no revoke: Withings documents no PKCE, and its
+  revoke call needs a signed request. `withings logout` only deletes the local
+  files; `ouraring logout` revokes at Oura first.
+- `withings login` has the visible alias `auth` (the command's earlier name).
+- `withings` needs `--manual` in practice: Withings refuses `localhost`
+  callback URLs, so the redirect URI is a public HTTPS page.
+
 ## Verifying against real data
 
 The models come from the spec and the sandbox, which deviates from the spec.
