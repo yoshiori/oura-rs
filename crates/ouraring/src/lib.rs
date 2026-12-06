@@ -93,18 +93,55 @@
 //! is not what the Rust range means. Compute the bound you mean, for
 //! instance from a `today` in the user's time zone.
 //!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org) for its own
+//! API: [`Client`], [`ClientBuilder`] and the handles ([`Collection`],
+//! [`Series`], [`Listing`], [`Raw`], [`Pages`]), the ranges ([`DateRange`],
+//! [`DateTimeRange`]), [`Error`] and the types it carries, [`TokenSource`],
+//! [`RetryPolicy`], [`OffsetDateTime`], [`ENDPOINTS`] (which grows when an
+//! endpoint is added), the [`oauth`] module, and [`webhook::Admin`] with its
+//! request types. Before 1.0, a 0.x minor release may break them, as Cargo
+//! allows; every break is listed in the CHANGELOG with migration notes.
+//! Error messages (`Display`) are not part of the API: branch on variants
+//! and fields.
+//!
+//! There is one exception, and it is part of the promise. The response
+//! models ([`models`], [`webhook::Subscription`]) mirror Oura's API, which
+//! this crate does not control and whose published spec has disagreed with
+//! real responses before. When Oura's API changes, or real data shows that
+//! a model disagrees with it (a required field that can be null or absent,
+//! an integer field that holds fractions, a value of a new shape), the model
+//! is corrected in a minor release, even where that changes a field's type
+//! (`T` to `Option<T>`, `i64` to `f64`). The alternative would be an
+//! [`Error::Decode`] that no user of this crate can fix. Such changes are
+//! listed under a "Model corrections" heading in the CHANGELOG. New fields
+//! and enum variants are not breaking at all: models are
+//! `#[non_exhaustive]`, and their enums have an `Unknown` variant.
+//!
+//! Until a correction is released, the escape hatches are
+//! [`extra()`](models::DailySleep::extra) (fields a model does not know),
+//! the `Unknown` variant of each enum (values it does not know), and
+//! [`Client::raw`] (any response as JSON).
+//!
+//! What the models have been checked against: Oura's OpenAPI spec 1.43, its
+//! sandbox, and on 2026-12-06 one real account (one ring generation, about a
+//! year of data), where every document of every endpoint decoded, with no
+//! unknown field or enum value beyond the `producer_timestamp` described on
+//! [`HeartRate`](models::HeartRate) and
+//! [`RingBatteryLevel`](models::RingBatteryLevel). That account had no
+//! `rest_mode_period` and no `session` documents, so
+//! [`RestModePeriod`](models::RestModePeriod) and
+//! [`Session`](models::Session) are checked against the spec and the
+//! sandbox only; [`webhook::Subscription`] is checked against the spec only,
+//! as no subscription has been created against production yet. Other
+//! accounts, rings or features may send what that account did not.
+//!
 //! # Known limitations
 //!
-//! - **Models.** They follow Oura's OpenAPI spec 1.43. On 2026-12-06 every
-//!   endpoint was checked against one real account (one ring generation,
-//!   about a year of data): every document decoded, with no unknown field
-//!   or enum value beyond the `producer_timestamp` described on
-//!   [`HeartRate`](models::HeartRate) and
-//!   [`RingBatteryLevel`](models::RingBatteryLevel). The account had no `rest_mode_period`
-//!   and no `session` documents, so those two models are checked against
-//!   the spec and the sandbox only. Other accounts, rings or features may
-//!   send what that account did not; a response that disagrees with a model
-//!   fails with [`Error::Decode`], and [`Client::raw`] is the workaround.
+//! - **Models.** A response that disagrees with a model fails with
+//!   [`Error::Decode`]; see [Stability](#stability) for what the models were
+//!   checked against and how corrections are released.
 //! - **Scopes.** Spec 1.43 lists no scope for `daily_resilience`,
 //!   `ring_configuration` and `ring_battery_level`; production requires
 //!   [`oauth::Scope::Stress`] and [`oauth::Scope::RingConfiguration`], which

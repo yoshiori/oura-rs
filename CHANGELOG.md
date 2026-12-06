@@ -23,6 +23,15 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   `InvalidValue { .. }` and `Syntax { line, column }` need a trailing `..`;
   building these variants (in a test, say) is no longer possible.
 
+### Added
+
+- `ouraring`: a "Stability" section in the crate docs and README. The crate
+  follows semver for its own API, with one stated exception: when Oura's API
+  changes or real data shows a model disagrees with it, the model is
+  corrected in a minor release even where a field's type changes, and such
+  changes are listed under a "Model corrections" heading. The section also
+  says what the models have been checked against.
+
 ### Changed
 
 - `ouraring` (breaking): `DateRange` is closed, like `DateTimeRange`. It

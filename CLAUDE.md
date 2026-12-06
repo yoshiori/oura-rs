@@ -266,6 +266,22 @@ The sandbox needs any non-empty bearer token, never paginates, has no
 - Every fallible public function has `# Errors` (clippy `missing_errors_doc`);
   link to `Error#errors-of-a-request` instead of repeating the list.
 
+### Stability policy (a promise to users; see "Stability" in `lib.rs`)
+
+- Full semver for the crate's own API: `Client`, `ClientBuilder`, the
+  handles, `Pages`, the ranges, `Error` and the types it carries,
+  `TokenSource`, `RetryPolicy`, `OffsetDateTime`, `ENDPOINTS`, `oauth`, and
+  `webhook::Admin` with its request types. `Display` texts are not API.
+- The one exception: the response models (`models`, `webhook::Subscription`)
+  are corrected in a minor release, even when a field's type changes, when
+  Oura's API changes or real data shows a model disagrees with it (otherwise
+  users get an `Error::Decode` they cannot fix). List such changes in the
+  CHANGELOG under a `### Model corrections` heading, never under another one.
+  New fields and variants are additive (`#[non_exhaustive]`, `Unknown`).
+- Nothing outside the models may use this exception. Keep the "what the
+  models have been checked against" paragraph (lib.rs, crate README) true
+  when a new verification runs.
+
 ### Design decisions kept for 1.0
 
 Settled; do not change without a new decision:
@@ -456,6 +472,8 @@ Turning a finding into a model change:
 4. Add a fixture with the shape (fake values) under
    `crates/ouraring/tests/fixtures/`, a row in its `README.md`, and a parse
    test in `tests/fixtures.rs`.
+5. A change of a field's type goes under `### Model corrections` in the
+   CHANGELOG (see "Stability policy"), with the evidence.
 
 ## Conventions
 

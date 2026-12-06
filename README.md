@@ -14,6 +14,7 @@ Both crates are released on crates.io: the library as `ouraring` and, since
 0.2.0, the command-line tool as `ouraring-cli`. 0.x: the API may change before
 1.0. The models follow Oura's OpenAPI spec 1.43 and were checked against its
 sandbox and, on 2026-12-06, against one real account's year of data; see the
+[stability policy](crates/ouraring#stability) and the
 [known limitations](crates/ouraring#known-limitations).
 
 ## Crates
