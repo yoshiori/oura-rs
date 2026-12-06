@@ -11,7 +11,8 @@ Guidance for Claude Code (and other contributors) working in this repository.
 cargo build --workspace
 cargo test --workspace --all-features
 cargo test -p ouraring <test_name>            # a single test (substring match)
-cargo test --workspace -- --ignored           # live tests against the Oura sandbox (network)
+cargo test --workspace --no-fail-fast -- --ignored  # live sandbox tests (network); without
+                                              # --no-fail-fast the known get-by-ID 500 skips the CLI's
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo clippy -p ouraring --no-default-features --all-targets -- -D warnings  # no TLS backend
 cargo test -p ouraring --no-default-features   # includes tests/no_tls.rs
@@ -19,6 +20,7 @@ cargo fmt --all --check
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo package --list -p ouraring --allow-dirty  # check what ships to crates.io
 cargo package -p ouraring -p ouraring-cli --allow-dirty  # together: the CLI needs the unpublished lib
+cargo semver-checks -p ouraring   # API vs the newest crates.io release (CI job `semver`)
 cargo run -p ouraring-cli -- --sandbox list daily_sleep  # try the CLI against the sandbox
 ```
 
@@ -30,7 +32,8 @@ MSRV is 1.89 (checked in CI); develop on stable. There is no `rust-toolchain.tom
 - `crates/ouraring/`: the library crate
 - `crates/ouraring-cli/`: the CLI crate (binary `ouraring`)
 - `spec/openapi-<version>.json`: the Oura OpenAPI spec, the source of truth for types
-- `.github/workflows/ci.yml`: fmt, clippy, test (stable and MSRV), doc, package
+- `.github/workflows/ci.yml`: fmt, clippy, test (stable and MSRV), doc, package,
+  semver (`cargo semver-checks` of `ouraring` against its newest crates.io release)
 - `LICENSE-MIT`, `LICENSE-APACHE`: symlinked into each crate so they ship in the package
 - `CHANGELOG.md`: Keep a Changelog; add entries under `[Unreleased]`
 
