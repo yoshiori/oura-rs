@@ -361,7 +361,46 @@ async fn manual_login_exchanges_the_pasted_redirect_and_saves_the_tokens() {
     assert_eq!(file_mode(&sandbox.token_file()), 0o600);
     let verifiers = sent_verifiers(&server).await;
     assert_eq!(verifiers.len(), 1);
-    output.assert_no_secrets(&[verifiers[0].as_str()]);
+    output.assert_no_secrets(&[verifiers[0].as_str(), "the-code"]);
+}
+
+/// Copying from the address bar can lose the start of the address,
+/// `?code=` included; what is left (`<code>&state=...`) still logs in.
+#[tokio::test]
+async fn manual_login_accepts_a_paste_that_lost_the_code_key() {
+    let server = MockServer::start().await;
+    mount_code_exchange(&server, "the-code", 1).await;
+    let sandbox = Sandbox::new(&server.uri()).with_app();
+
+    let mut running = sandbox.spawn(&["login", "--manual"]);
+    let url = running.wait_for_stderr("/oauth/authorize?");
+    let state = state_of(&url);
+    running.write_stdin(&format!("the-code&state={state}\n"));
+    let output = running.finish();
+
+    output.assert_success();
+    assert_eq!(output.stdout, "");
+    assert_eq!(sandbox.stored_tokens()["access_token"], NEW_ACCESS);
+    let verifiers = sent_verifiers(&server).await;
+    assert_eq!(verifiers.len(), 1);
+    output.assert_no_secrets(&[verifiers[0].as_str(), "the-code"]);
+}
+
+/// A paste that lost the `code=` key is still checked for the state first.
+#[tokio::test]
+async fn manual_login_rejects_a_paste_that_lost_the_code_key_with_another_state() {
+    let server = MockServer::start().await;
+    mount_code_exchange(&server, "the-code", 0).await;
+    let sandbox = Sandbox::new(&server.uri()).with_app();
+
+    let mut running = sandbox.spawn(&["login", "--manual"]);
+    running.wait_for_stderr("/oauth/authorize?");
+    running.write_stdin("the-code&state=forged-state\n");
+    let output = running.finish();
+
+    output.assert_failure(1, "`state` does not match");
+    output.assert_no_secrets(&["the-code"]);
+    assert!(!sandbox.token_file().exists());
 }
 
 #[tokio::test]
@@ -376,6 +415,7 @@ async fn manual_login_rejects_a_redirect_with_another_state() {
     let output = running.finish();
 
     output.assert_failure(1, "`state` does not match");
+    output.assert_no_secrets(&["the-code"]);
     assert!(!sandbox.token_file().exists());
 }
 
@@ -454,7 +494,7 @@ async fn login_receives_the_redirect_on_the_local_port() {
     assert_eq!(sandbox.stored_tokens()["access_token"], NEW_ACCESS);
     let verifiers = sent_verifiers(&server).await;
     assert_eq!(verifiers.len(), 1);
-    output.assert_no_secrets(&[verifiers[0].as_str()]);
+    output.assert_no_secrets(&[verifiers[0].as_str(), "listener-code"]);
     assert!(!page.contains(&verifiers[0]) && !page.contains(NEW_ACCESS));
 }
 
@@ -497,6 +537,7 @@ async fn login_on_the_local_port_rejects_another_state() {
 
     assert!(page.starts_with("HTTP/1.1 400 "), "{page}");
     output.assert_failure(1, "`state` does not match");
+    output.assert_no_secrets(&["listener-code"]);
     assert!(!sandbox.token_file().exists());
 }
 

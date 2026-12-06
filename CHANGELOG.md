@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `ouraring`: `oauth::parse_redirect` also accepts a redirect copied
+  without its start up to and including `code=` (`<code>&state=...`), as
+  copying from the address bar can produce; a real login with the sibling
+  tool `withings` failed on such a paste. Only a first item without `=` is
+  taken as the code, and only when there is no `code` parameter; the
+  `state` is still checked first. Such input was an
+  `Error::InvalidArgument` before. A repeated-parameter error now names the
+  parameter only when it is a known one (`code`, `state`, `error`,
+  `error_description`, `iss`), so a pasted code is never echoed.
+- `ouraring-cli`: `login --manual` accepts that partial paste too.
+
 ## [0.3.0] - 2026-12-06
 
 Fixes from an independent review of the 0.2.0 API before 1.0.
