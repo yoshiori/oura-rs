@@ -37,6 +37,16 @@ until its first release.
 - `ouraring-cli`: a hidden maintainer command, `verify`, that checks the typed
   models against an account's real responses and prints a shareable report
   without any response value.
+- `ouraring`: `Scope::Stress` (`stress`) and `Scope::RingConfiguration`
+  (`ring_configuration`). Spec 1.43 does not list them, but the production API
+  requires them for `daily_resilience` and for `ring_configuration` /
+  `ring_battery_level` (observed 2026-12-06).
+
+### Changed
+
+- `ouraring-cli`: `login --scopes` requests a scope name it does not know as it
+  is, with a warning, instead of refusing it, so a scope Oura adds needs no new
+  release. An empty name is still a usage error.
 
 ## [0.1.0] - 2026-12-06
 

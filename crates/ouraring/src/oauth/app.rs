@@ -172,8 +172,9 @@ impl App {
     ///
     /// [`Error::InvalidConfig`] for an empty client ID or redirect URI, an
     /// invalid user agent, or if the system's random number generator fails;
-    /// [`Error::InvalidArgument`] if `scopes` is empty or holds an unknown
-    /// scope. Nothing is sent.
+    /// [`Error::InvalidArgument`] if `scopes` is empty or holds a scope whose
+    /// name is empty or contains whitespace (an unknown name is sent as it
+    /// is). Nothing is sent.
     pub fn authorize(&self, scopes: &[Scope]) -> Result<AuthorizationRequest> {
         self.check_config()?;
         let scope = scope_param(scopes)?;

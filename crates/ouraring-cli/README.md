@@ -53,7 +53,9 @@ ouraring login --scopes daily,heartrate
 Opens Oura's authorization page (PKCE, random `state`) and receives the
 redirect on `127.0.0.1` at the redirect URI's port and path. The tokens are
 stored in `~/.config/ouraring/tokens.json` (mode 0600) and refreshed by the
-other commands when they expire. Without `--scopes`, every scope is requested.
+other commands when they expire. Without `--scopes`, every scope the library
+knows is requested (`ouraring login --help` lists them). A scope name the CLI
+does not know is requested as it is, with a warning.
 `--port` listens on another port than the redirect URI's (for port
 forwarding); `--timeout` (default 300 seconds) bounds the wait.
 

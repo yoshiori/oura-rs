@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ouraring::models::*;
+use ouraring::oauth::Scope;
 use ouraring::webhook::{
     Admin, CreateSubscription, DataType, Operation, Subscription, UpdateSubscription,
 };
@@ -648,6 +649,67 @@ fn required_properties_are_required_in_rust() {
             problems.push(format!(
                 "{schema}.{property}: listed in LOOSER_THAN_SPEC but not a required, \
                  non-nullable property of a mapped schema; remove the entry"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
+}
+
+/// OAuth scopes the crate names although the spec does not list them, and
+/// the evidence that the API requires them.
+const SCOPES_BEYOND_SPEC: &[(&str, &str)] = &[
+    (
+        "stress",
+        "production daily_resilience answers 401 \"Token is not authorized access stress \
+         scope.\" without it (2026-12-06)",
+    ),
+    (
+        "ring_configuration",
+        "production ring_configuration and ring_battery_level answer 401 \"Token is not \
+         authorized access ring_configuration scope.\" without it (2026-12-06)",
+    ),
+];
+
+/// Every scope of the spec is a named `Scope` in `Scope::ALL`; every named
+/// scope beyond the spec is in [`SCOPES_BEYOND_SPEC`] with its evidence, and
+/// `Scope::ALL` holds nothing else.
+#[test]
+fn scopes_match_the_spec() {
+    let spec = load_spec();
+    let in_spec: BTreeSet<&str> =
+        spec["components"]["securitySchemes"]["OAuth2"]["flows"]["authorizationCode"]["scopes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+    let all: BTreeSet<&str> = Scope::ALL.iter().map(Scope::as_str).collect();
+    let mut problems = Vec::new();
+    for name in &in_spec {
+        if matches!(Scope::from(*name), Scope::Unknown(_)) {
+            problems.push(format!("{name}: in the spec but not a named Scope; add it"));
+        }
+        if !all.contains(name) {
+            problems.push(format!("{name}: in the spec but not in Scope::ALL"));
+        }
+    }
+    for (name, _) in SCOPES_BEYOND_SPEC {
+        if in_spec.contains(name) {
+            problems.push(format!(
+                "{name}: listed in SCOPES_BEYOND_SPEC but the spec has it now; remove the entry"
+            ));
+        }
+        if matches!(Scope::from(*name), Scope::Unknown(_)) {
+            problems.push(format!(
+                "{name}: listed in SCOPES_BEYOND_SPEC but not a named Scope"
+            ));
+        }
+    }
+    for name in &all {
+        if !in_spec.contains(name) && !SCOPES_BEYOND_SPEC.iter().any(|(n, _)| n == name) {
+            problems.push(format!(
+                "{name}: in Scope::ALL but not in the spec; list it in SCOPES_BEYOND_SPEC with \
+                 the evidence"
             ));
         }
     }
