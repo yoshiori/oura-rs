@@ -106,8 +106,11 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
   `x-client-id` / `x-client-secret` (the secret header marked sensitive),
   never `Authorization`. IDs go through `validate_document_id`. Errors use
   the shared `http::error_from_response` (with `CredentialKind::ClientCredentials`, so 401/403 messages give webhook advice) and bodies `http::decode_response`;
-  429 is not retried. Oura answers 403 (not 404) for an unknown subscription ID.
-- `model.rs`: `Subscription` (response rules), `Operation`, `DataType`
+  429 is not retried. Spec 1.43 says Oura answers 403 (not 404) for an unknown
+  subscription ID; no subscription call has been made against production yet
+  (the module docs list what is unverified).
+- `model.rs`: `Subscription` (response rules; `expiration_time` also accepts
+  a date-time without offset, as UTC, since the spec says only `date-time`), `Operation`, `DataType`
   (`string_enum!`, reached through `crate::models::{string_enum, impl_extra}`),
   and the serialize-only request types (private fields, `with_*` for optional
   ones, `None` left out of the JSON, verification token redacted in `Debug`).

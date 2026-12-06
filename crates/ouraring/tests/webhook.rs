@@ -115,6 +115,34 @@ async fn list_gets_the_collection() {
 }
 
 #[tokio::test]
+async fn create_accepts_an_expiration_time_without_offset_as_utc() {
+    // Oura's spec says only `format: date-time`; a FastAPI-style naive
+    // value must not turn a successful create into a decode error.
+    let server = MockServer::start().await;
+    let mut body = subscription_json();
+    body["expiration_time"] = json!("2026-12-31T00:00:00.000000");
+    mount(
+        &server,
+        "POST",
+        "/v2/webhook/subscription",
+        ResponseTemplate::new(201).set_body_json(body),
+    )
+    .await;
+
+    let subscription = admin(&server)
+        .create(&CreateSubscription::new(
+            "https://example.com/hook",
+            "verify-me",
+            Operation::Update,
+            DataType::DailySleep,
+        ))
+        .await
+        .unwrap();
+
+    assert_is_subscription(&subscription);
+}
+
+#[tokio::test]
 async fn create_posts_the_request_body() {
     let server = MockServer::start().await;
     mount(

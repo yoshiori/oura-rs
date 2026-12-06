@@ -36,6 +36,17 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   `DateRange` is still read through `RangeBounds` only, so code should not
   assume `start_bound()` / `end_bound()` are never `Unbounded`.
 
+### Fixed
+
+- `ouraring`: `webhook::Subscription::expiration_time` also accepts a
+  date-time without a UTC offset (`2027-01-01T00:00:00.000000`) and takes it
+  as UTC. Oura's spec says only `format: date-time`, and such a value made
+  `Admin::create` fail with `Error::Decode` after the subscription had been
+  created. The field stays a `jiff::Timestamp` and serializes as before. The
+  `webhook` module docs now list which claims come from the spec only (status
+  codes, 403 for an unknown ID, the `expiration_time` format, the event
+  requests): no subscription has been made against production yet.
+
 ## [0.2.0] - 2026-12-06
 
 The first release of the command-line tool `ouraring-cli`, and a library

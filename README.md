@@ -133,6 +133,8 @@ async fn subscribe(client_id: &str, client_secret: ClientSecret) -> ouraring::Re
 `list`, `get`, `update` and `delete` work the same way. Your server has to
 answer Oura's verification request (`webhook::challenge_response` builds the
 answer); the module documentation describes the event requests it then receives.
+The webhook calls follow Oura's spec and have not yet been run against
+production; the module documentation lists what is unverified.
 
 ## Building and testing
 

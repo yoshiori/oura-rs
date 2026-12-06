@@ -1,7 +1,8 @@
 use std::fmt;
 
-use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::models::{impl_extra, string_enum};
@@ -74,12 +75,38 @@ pub struct Subscription {
     pub data_type: DataType,
     /// When the subscription expires unless it is
     /// [renewed](super::Admin::renew).
+    ///
+    /// Oura's spec says only `format: date-time` and does not say whether
+    /// the value carries a UTC offset; no real response has been seen yet.
+    /// RFC 3339 with an offset or `Z` is read as such; a date-time without
+    /// an offset (`2027-01-01T00:00:00.000000`) is taken as UTC. It
+    /// serializes as RFC 3339 UTC (`2027-01-01T00:00:00Z`).
+    #[serde(deserialize_with = "timestamp_or_naive_utc")]
     pub expiration_time: Timestamp,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
 
 impl_extra!(Subscription);
+
+/// Reads an RFC 3339 instant, or a date-time without an offset as UTC.
+///
+/// The error text is fixed: it never quotes the value.
+fn timestamp_or_naive_utc<'de, D>(deserializer: D) -> Result<Timestamp, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let text = String::deserialize(deserializer)?;
+    if let Ok(instant) = text.parse::<Timestamp>() {
+        return Ok(instant);
+    }
+    text.parse::<DateTime>()
+        .ok()
+        .and_then(|naive| TimeZone::UTC.to_timestamp(naive).ok())
+        .ok_or_else(|| {
+            D::Error::custom("expected an RFC 3339 date-time, with or without a UTC offset")
+        })
+}
 
 /// The body of [`Admin::create`](super::Admin::create)
 /// (`CreateWebhookSubscriptionRequest`). Every field is required.
@@ -189,6 +216,58 @@ impl fmt::Debug for UpdateSubscription {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn subscription_expiring(expiration_time: &str) -> serde_json::Result<Subscription> {
+        serde_json::from_value(json!({
+            "id": "id",
+            "callback_url": "https://example.com/hook",
+            "event_type": "update",
+            "data_type": "daily_sleep",
+            "expiration_time": expiration_time
+        }))
+    }
+
+    #[test]
+    fn expiration_time_reads_rfc3339_with_an_offset() {
+        let expected: Timestamp = "2026-12-31T00:00:00Z".parse().unwrap();
+        for text in [
+            "2026-12-31T00:00:00Z",
+            "2026-12-31T00:00:00+00:00",
+            "2026-12-31T09:00:00.000+09:00",
+        ] {
+            let subscription = subscription_expiring(text).unwrap();
+            assert_eq!(subscription.expiration_time, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn expiration_time_without_an_offset_is_utc() {
+        let expected: Timestamp = "2026-12-31T00:00:00Z".parse().unwrap();
+        for text in ["2026-12-31T00:00:00", "2026-12-31T00:00:00.000000"] {
+            let subscription = subscription_expiring(text).unwrap();
+            assert_eq!(subscription.expiration_time, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn expiration_time_serializes_as_rfc3339_utc() {
+        let subscription = subscription_expiring("2026-12-31T00:00:00.000000").unwrap();
+        assert_eq!(
+            serde_json::to_value(&subscription).unwrap()["expiration_time"],
+            json!("2026-12-31T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn an_unreadable_expiration_time_is_an_error_without_the_value() {
+        for text in ["31/12/2026 secret", "tomorrow-secret", ""] {
+            let error = subscription_expiring(text).unwrap_err().to_string();
+            assert!(error.contains("RFC 3339"), "{error}");
+            if !text.is_empty() {
+                assert!(!error.contains(text), "{error}");
+            }
+        }
+    }
 
     #[test]
     fn create_serializes_every_field() {

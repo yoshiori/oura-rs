@@ -29,12 +29,26 @@
 //! # Ok(()) }
 //! ```
 //!
+//! # What has been verified
+//!
+//! No subscription has been created against Oura's production API with this
+//! crate yet (that needs a public HTTPS callback). Observed (2026-12-05):
+//! a request without credentials is answered HTTP 401 with a `{"detail"}`
+//! body. Taken from Oura's spec 1.43 only, not yet observed:
+//!
+//! - the status codes of each call (201 for create, 204 for delete, the
+//!   others 200) and the response shapes, [`Subscription`] included;
+//! - HTTP 403 (not 404) for an unknown subscription ID;
+//! - the format of [`Subscription::expiration_time`]: the spec says only
+//!   `date-time`, so a value without a UTC offset is accepted and taken as
+//!   UTC;
+//! - everything under "Receiving events" below.
+//!
 //! # Receiving events
 //!
 //! This crate does not run a web server. What follows is what Oura's API
 //! documentation (spec 1.43, "Webhook Subscription Routes") says the
-//! callback URL has to do; nothing here has been observed against a real
-//! application yet.
+//! callback URL has to do.
 //!
 //! 1. **Verification.** When a subscription is created, Oura sends
 //!    `GET <callback_url>?verification_token=<token>&challenge=<string>`.
