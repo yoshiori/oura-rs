@@ -19,6 +19,9 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   `today` in the user's time zone. `DateRange::new(Bound, Bound)` becomes
   `DateRange::new(start, end)` (half-open, like `DateTimeRange::new`) or
   `DateRange::from(start..=end)`; `DateRange::default()` is gone.
+- Patterns on `DecodeReason::InvalidType { expected, found }`,
+  `InvalidValue { .. }` and `Syntax { line, column }` need a trailing `..`;
+  building these variants (in a test, say) is no longer possible.
 
 ### Changed
 
@@ -35,6 +38,10 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   range semantics. Open ends may come back once their meaning is defined;
   `DateRange` is still read through `RangeBounds` only, so code should not
   assume `start_bound()` / `end_bound()` are never `Unbounded`.
+- `ouraring` (breaking): the struct variants `DecodeReason::InvalidType`,
+  `InvalidValue` and `Syntax` are `#[non_exhaustive]`, like every `Error`
+  variant, so fields can be added in a minor release. Other crates can no
+  longer build them; patterns need `..`.
 
 ### Fixed
 

@@ -1222,7 +1222,9 @@ async fn decode_errors_never_show_the_value_that_failed() {
     const CANARY_FLOAT: &str = "4242.75";
     const CANARY_DATE: &str = "1999-13-42";
     const CANARY_TIMESTAMP: &str = "2026-11-01T99:42:00+09:00";
-    let mismatch = |expected, found| DecodeReason::InvalidType { expected, found };
+    // `DecodeReason::InvalidType` is `#[non_exhaustive]`, so it is matched,
+    // not built.
+    type Expect = fn(&DecodeReason) -> bool;
     let with_field = |field: &str, value: Value| {
         let mut doc = sleep_doc("ok");
         doc[field] = value;
@@ -1231,52 +1233,79 @@ async fn decode_errors_never_show_the_value_that_failed() {
     let mut missing_day = sleep_doc(CANARY_STRING);
     missing_day.as_object_mut().unwrap().remove("day");
     let page = |doc: Value| json!({ "data": [doc], "next_token": null }).to_string();
-    let cases: Vec<(String, &str, DecodeReason, &str)> = vec![
+    let cases: Vec<(String, &str, Expect, &str)> = vec![
         (
             page(with_field("score", json!(CANARY_STRING))),
             CANARY_STRING,
-            mismatch(JsonKind::Integer, JsonKind::String),
+            |r| {
+                matches!(
+                    r,
+                    DecodeReason::InvalidType {
+                        expected: JsonKind::Integer,
+                        found: JsonKind::String,
+                        ..
+                    }
+                )
+            },
             "data[0].score",
         ),
         (
             page(with_field("id", json!(424_242))),
             CANARY_INTEGER,
-            mismatch(JsonKind::String, JsonKind::Integer),
+            |r| {
+                matches!(
+                    r,
+                    DecodeReason::InvalidType {
+                        expected: JsonKind::String,
+                        found: JsonKind::Integer,
+                        ..
+                    }
+                )
+            },
             "data[0].id",
         ),
         (
             page(with_field("score", json!(4242.75))),
             CANARY_FLOAT,
-            mismatch(JsonKind::Integer, JsonKind::Number),
+            |r| {
+                matches!(
+                    r,
+                    DecodeReason::InvalidType {
+                        expected: JsonKind::Integer,
+                        found: JsonKind::Number,
+                        ..
+                    }
+                )
+            },
             "data[0].score",
         ),
         (
             page(with_field("day", json!(CANARY_DATE))),
             CANARY_DATE,
-            DecodeReason::Unparseable,
+            |r| *r == DecodeReason::Unparseable,
             "data[0].day",
         ),
         (
             page(with_field("timestamp", json!(CANARY_TIMESTAMP))),
             CANARY_TIMESTAMP,
-            DecodeReason::Unparseable,
+            |r| *r == DecodeReason::Unparseable,
             "data[0].timestamp",
         ),
         (
             page(missing_day),
             CANARY_STRING,
-            DecodeReason::MissingField,
+            |r| *r == DecodeReason::MissingField,
             "data[0].day",
         ),
         (
             format!(r#"{{"data": [{{"id": "{CANARY_STRING}"#),
             CANARY_STRING,
-            DecodeReason::Truncated,
+            |r| *r == DecodeReason::Truncated,
             "data[0].id",
         ),
     ];
 
-    for (body, canary, reason, expected_path) in cases {
+    for (body, canary, expected_reason, expected_path) in cases {
         let server = MockServer::start().await;
         Mock::given(path(SLEEP_PATH))
             .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "application/json"))
@@ -1295,7 +1324,8 @@ async fn decode_errors_never_show_the_value_that_failed() {
         else {
             panic!("{body}: {err:?}");
         };
-        assert_eq!((path.as_str(), *got), (expected_path, reason), "{body}");
+        assert_eq!(path, expected_path, "{body}");
+        assert!(expected_reason(got), "{body}: {got:?}");
         assert!(err.to_string().contains(&got.to_string()), "{err}");
     }
 }
