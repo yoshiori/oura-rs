@@ -53,12 +53,19 @@ ouraring login --scopes daily,heartrate
 Opens Oura's authorization page (PKCE, random `state`) and receives the
 redirect on `127.0.0.1` at the redirect URI's port and path. The tokens are
 stored in `~/.config/ouraring/tokens.json` (mode 0600) and refreshed by the
-other commands when they expire. Without `--scopes`, every scope is requested.
+other commands when they expire. Without `--scopes`, every scope the library
+knows is requested (`ouraring login --help` lists them). A scope name the CLI
+does not know is requested as it is, with a warning.
 `--port` listens on another port than the redirect URI's (for port
 forwarding); `--timeout` (default 300 seconds) bounds the wait.
 
+The port must be free: if another program already listens on it (8765 with
+the default redirect URI), `login` fails before opening the browser. Stop that
+program, or use `--manual`.
+
 With `--manual`, open the printed URL anywhere, approve, and paste the address
-the browser was sent to (the page itself may fail to load).
+the browser was sent to (the page itself may fail to load). It needs no local
+port.
 
 ### `logout`
 
@@ -83,7 +90,10 @@ ouraring list personal_info
 defaults to today and `--since` to 7 days before `--until`.
 
 - Daily collections (`daily_sleep`, `sleep`, `workout`, `vO2_max` or `vo2_max`,
-  ...) send the days as `start_date` / `end_date`.
+  ...) print the documents of those days. Oura's `start_date` / `end_date`
+  do not mean the same on every endpoint (production's `daily_activity` and
+  `sleep` are shifted by one day), so the request asks for one more day on
+  each side and the documents of other days are left out.
 - Time series (`heartrate`, `ring_battery_level`) cover whole days in the local
   time zone: from the start of `--since` to the end of `--until`, requested in
   windows of at most 30 days (Oura's limit).
@@ -158,7 +168,10 @@ it in `--endpoints` is an error. Use `ouraring list personal_info` to see it.
 - `--full` ignores what is stored and refetches from `--since`.
 - `ring_configuration` is fetched whole every run.
 - Today is always included: requests end tomorrow (series: at the start of
-  tomorrow, UTC), since the sandbox treats `end_date` as exclusive.
+  tomorrow, UTC), since the sandbox treats `end_date` as exclusive. Daily
+  collections also start a day before the first wanted day, since
+  production's `daily_activity` and `sleep` leave out the `start_date` day;
+  what comes back is stored whatever its day.
 - Series are requested in windows of at most 30 days, each written before the
   next is fetched; an interrupted backfill resumes where it stopped.
 

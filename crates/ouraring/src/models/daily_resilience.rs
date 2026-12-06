@@ -52,4 +52,4 @@ string_enum! {
 }
 
 impl_extra!(DailyResilience, ResilienceContributors);
-document!(DailyResilience, "daily_resilience");
+document!(DailyResilience, "daily_resilience", day);

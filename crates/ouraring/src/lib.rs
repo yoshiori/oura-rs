@@ -44,8 +44,9 @@
 //!   get by ID), and [`Raw`] for untyped JSON access to any path.
 //! - Lists are [`Pages`]: fetched lazily, following Oura's `next_token`.
 //! - Every failure is an [`Error`] whose message says what to do. HTTP 401
-//!   gives the [`TokenSource`] one chance to renew the token; HTTP 429 is
-//!   retried according to the [`RetryPolicy`].
+//!   gives the [`TokenSource`] one chance to renew the token, except when
+//!   Oura says the token lacks a scope ([`Error::InsufficientScope`]);
+//!   HTTP 429 is retried according to the [`RetryPolicy`].
 //! - Response types in [`models`] keep unknown fields and enum values instead
 //!   of failing on them.
 //! - [`oauth`] runs the OAuth2 login, stores the tokens and refreshes them
@@ -78,16 +79,20 @@
 //! before any connection is made; its source chain ends in reqwest's
 //! "invalid URL, scheme is not http".
 //!
-//! # Known limitations of 0.1
+//! # Date ranges
 //!
-//! - **Date ranges.** [`Collection::list`] sends its [`DateRange`] to Oura as
-//!   `start_date` / `end_date` unchanged: `list(a..=b)` sends `end_date=b`.
-//!   Oura's sandbox excludes the `end_date` day. Whether the production API
-//!   does is not yet verified, and this conversion may change before 1.0.
-//! - **Models not yet verified against production data.** They follow Oura's
-//!   OpenAPI spec 1.43 and were checked against its sandbox. A response that
-//!   disagrees with the spec fails with [`Error::Decode`]; [`Client::raw`] is
-//!   the workaround.
+//! [`Collection::list`] takes a Rust range of days and returns the documents
+//! whose day is in it: `a..=b` includes day `b`, `a..b` does not. Oura's
+//! `start_date` / `end_date` do not mean the same on every endpoint (see
+//! [`DateRange`]), so the request covers one more day on each side and the
+//! rest is filtered out. [`Raw`] sends dates unchanged.
+//!
+//! # Known limitations
+//!
+//! - **Models.** They follow Oura's OpenAPI spec 1.43 and were checked against
+//!   its sandbox and one real account's year of data (2026-12-06), which
+//!   decoded without errors. A response that disagrees with the spec fails
+//!   with [`Error::Decode`]; [`Client::raw`] is the workaround.
 //!
 //! # Endpoints
 //!

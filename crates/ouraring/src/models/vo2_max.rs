@@ -21,4 +21,4 @@ pub struct Vo2Max {
 }
 
 impl_extra!(Vo2Max);
-document!(Vo2Max, "vO2_max");
+document!(Vo2Max, "vO2_max", day);

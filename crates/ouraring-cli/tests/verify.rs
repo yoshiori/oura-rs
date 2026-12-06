@@ -277,7 +277,6 @@ async fn unknown_fields_are_reported_with_their_types() {
     let setup = Setup::new().await;
     let mut odd = sample("2026-11-01T00:00:00+00:00");
     odd["new_thing"] = json!({"CANARY": "CANARY value"});
-    odd["producer_timestamp"] = Value::Null;
     let mut other = sample("2026-11-01T00:05:00+00:00");
     other["new_thing"] = json!("CANARY text");
     setup.list("heartrate", vec![odd, other]).await;
@@ -289,11 +288,48 @@ async fn unknown_fields_are_reported_with_their_types() {
         &output,
         "  - unknown field `new_thing` (string ×1, object ×1), in 2 documents",
     );
+    output.assert_no_secrets(&["CANARY"]);
+}
+
+/// `producer_timestamp` is outside spec 1.43, but Oura is known to send it:
+/// it gets its own line and does not fail the verdict.
+#[tokio::test]
+async fn known_fields_outside_the_spec_do_not_fail_the_verdict() {
+    let setup = Setup::new().await;
+    let mut with_producer = sample("2026-11-01T00:00:00+00:00");
+    with_producer["producer_timestamp"] = Value::Null;
+    let mut set = sample("2026-11-01T00:05:00+00:00");
+    set["producer_timestamp"] = json!("2026-11-01T00:05:03+00:00");
+    setup.list("heartrate", vec![with_producer, set]).await;
+
+    let output = setup.verify("heartrate");
+
+    output.assert_success();
+    assert_line(
+        &output,
+        "  - known field outside the spec `producer_timestamp` (null ×1, string ×1), in 2 \
+         documents (seen before: sandbox (null, 2026-12-05) and production (2026-12-06))",
+    );
+    assert!(!output.stdout.contains("unknown field `"), "{output:#?}");
+    let report = setup.report();
+    assert_eq!(
+        report["endpoints"][0]["known_fields"][0]["path"],
+        "producer_timestamp"
+    );
+    assert_eq!(report["endpoints"][0]["unknown_fields"], json!([]));
+
+    // The same field on an endpoint where it is not known is unknown.
+    let setup = Setup::new().await;
+    let mut document = daily_sleep("a", "2026-11-01");
+    document["producer_timestamp"] = Value::Null;
+    setup.list("daily_sleep", vec![document.clone()]).await;
+    setup.get("daily_sleep", document).await;
+    let output = setup.verify("daily_sleep");
+    assert_eq!(output.code(), Some(1), "{output:#?}");
     assert_line(
         &output,
         "  - unknown field `producer_timestamp` (null ×1), in 1 document",
     );
-    output.assert_no_secrets(&["CANARY"]);
 }
 
 #[tokio::test]
@@ -416,8 +452,47 @@ async fn end_date_probe_tells_inclusive_from_exclusive() {
          documents (day d: yes); [d, d+1] returned 2 (day d: yes, day d+1: yes)",
     );
     assert_eq!(
-        setup.report()["probes"]["end_date"]["end_date"],
+        setup.report()["probes"]["end_date"][0]["end_date"],
         "inclusive"
+    );
+
+    // Shifted (production's daily_activity and sleep): a request returns
+    // the days after start_date through end_date.
+    let setup = Setup::new().await;
+    for (start, end, documents) in [
+        (
+            "2026-11-01",
+            "2026-11-02",
+            vec![daily_sleep("b", "2026-11-02")],
+        ),
+        ("2026-11-02", "2026-11-02", vec![]),
+        (
+            "2026-11-02",
+            "2026-11-03",
+            vec![daily_sleep("c", "2026-11-03")],
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{PREFIX}/daily_sleep")))
+            .and(query_param("start_date", start))
+            .and(query_param("end_date", end))
+            .respond_with(list_response(documents, None))
+            .mount(&setup.server)
+            .await;
+    }
+    setup
+        .get("daily_sleep", daily_sleep("b", "2026-11-02"))
+        .await;
+    let output = setup.verify("daily_sleep");
+    output.assert_success();
+    assert_contains(
+        &output,
+        "- end_date is **shifted by one day** (daily_sleep, for a day d with data): [d, d] \
+         returned 0 documents (day d: no); [d, d+1] returned 1 (day d: no, day d+1: yes)",
+    );
+    assert_eq!(
+        setup.report()["probes"]["end_date"][0]["end_date"],
+        "shifted"
     );
 
     // Exclusive: a request returns the days before end_date only.
@@ -448,6 +523,40 @@ async fn end_date_probe_tells_inclusive_from_exclusive() {
         "- end_date is **exclusive** (daily_sleep, for a day d with data): [d, d] returned 0 \
          documents (day d: no); [d, d+1] returned 1 (day d: yes, day d+1: no)",
     );
+}
+
+/// Endpoints disagree on `end_date`, so each daily collection is probed on
+/// its own day field.
+#[tokio::test]
+async fn end_date_is_probed_per_endpoint() {
+    let setup = Setup::new().await;
+    serve_clean(&setup).await;
+    let tag = |id: &str, day: &str| {
+        json!({"id": id, "start_day": day, "start_time": format!("{day}T08:00:00+09:00"),
+               "end_day": null, "end_time": null, "tag_type_code": "tag_generic_nocaffeine",
+               "comment": null, "custom_name": null})
+    };
+    setup
+        .list(
+            "enhanced_tag",
+            vec![tag("t1", "2026-11-01"), tag("t2", "2026-11-02")],
+        )
+        .await;
+    setup.get("enhanced_tag", tag("t1", "2026-11-01")).await;
+
+    let output = setup.verify("daily_sleep,enhanced_tag");
+
+    output.assert_success();
+    assert_contains(&output, "- end_date is **inclusive** (daily_sleep,");
+    assert_contains(&output, "- end_date is **inclusive** (enhanced_tag,");
+    let report = setup.report();
+    let probed: Vec<&str> = report["probes"]["end_date"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["endpoint"].as_str().unwrap())
+        .collect();
+    assert_eq!(probed, ["daily_sleep", "enhanced_tag"]);
 }
 
 #[tokio::test]
@@ -542,6 +651,49 @@ async fn a_rate_limit_stops_the_run_and_says_what_to_rerun() {
     assert_eq!(report["verdict"], "incomplete");
     assert_eq!(report["stopped"]["endpoint"], "tag");
     assert_eq!(report["stopped"]["not_attempted"], json!(["workout"]));
+}
+
+#[tokio::test]
+async fn a_missing_scope_fails_its_endpoint_and_the_run_goes_on() {
+    let setup = Setup::new().await;
+    serve_clean(&setup).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/daily_resilience")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "Token is not authorized access stress scope."
+        })))
+        .expect(1)
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&setup.server)
+        .await;
+
+    let output = setup.verify("daily_resilience,daily_sleep");
+
+    assert_eq!(output.code(), Some(1), "{output:#?}");
+    assert_line(
+        &output,
+        "- daily_resilience: **failed** after 1 request: the login lacks the `stress` scope \
+         (HTTP 401); log in again granting it (0 documents seen before)",
+    );
+    assert_line(
+        &output,
+        "- daily_sleep: 2 documents in 1 request, all decode, no unknown fields, no unknown \
+         enum values",
+    );
+    assert!(!output.stdout.contains("**Stopped**"), "{}", output.stdout);
+    assert_contains(&output, "Verdict: INCOMPLETE");
+    let report = setup.report();
+    assert_eq!(report["verdict"], "incomplete");
+    assert_eq!(report["stopped"], Value::Null);
+    assert_eq!(
+        report["endpoints"][0]["status"],
+        json!({"status": "failed", "error": {"kind": "missing_scope", "scope": "stress"}})
+    );
 }
 
 #[tokio::test]
@@ -858,8 +1010,11 @@ fn sandbox_verify() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     println!("{stdout}");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stdout.contains("unknown field `producer_timestamp` (null"));
+    // Its only deviations are known (producer_timestamp) or accepted by the
+    // models (no timestamp_unix), and the get-by-ID failures are probes.
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("Verdict: MATCH"));
+    assert!(stdout.contains("known field outside the spec `producer_timestamp` (null"));
     assert!(stdout.contains("- heartrate: timestamp_unix set in 0 of"));
     assert!(stdout.contains("failed: HTTP 500"));
     assert!(stdout.contains("- personal_info: not in the sandbox, not checked"));

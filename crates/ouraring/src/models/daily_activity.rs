@@ -92,4 +92,4 @@ pub struct ActivityContributors {
 }
 
 impl_extra!(DailyActivity, ActivityContributors);
-document!(DailyActivity, "daily_activity");
+document!(DailyActivity, "daily_activity", day);

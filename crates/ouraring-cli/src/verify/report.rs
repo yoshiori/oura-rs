@@ -55,7 +55,7 @@ pub struct EndpointReport {
     pub findings: Findings,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Status {
     Checked,
@@ -70,10 +70,31 @@ pub struct Findings {
     pub decoded: u64,
     pub decode_failures: Vec<DecodeFailure>,
     pub unknown_fields: Vec<UnknownField>,
+    /// Fields outside the spec that Oura is known to send
+    /// ([`KNOWN_BEYOND_SPEC`]); they land in `extra()` as well, but are
+    /// expected, so they do not fail the verdict.
+    pub known_fields: Vec<KnownField>,
     pub unknown_enum_values: Vec<UnknownEnum>,
     /// Every JSON path seen, with how often it was set.
     pub fields: Vec<FieldReport>,
 }
+
+/// Fields that spec 1.43 does not list but Oura sends, by endpoint and
+/// top-level path, with the evidence. The models keep them in `extra()`
+/// (the CLAUDE.md rule: no field without the spec), so verify reports them
+/// apart from the unknown fields instead of failing every real run.
+pub const KNOWN_BEYOND_SPEC: &[(&str, &str, &str)] = &[
+    (
+        "heartrate",
+        "producer_timestamp",
+        "sandbox (null, 2026-12-05) and production (2026-12-06)",
+    ),
+    (
+        "ring_battery_level",
+        "producer_timestamp",
+        "sandbox (null, 2026-12-05)",
+    ),
+];
 
 impl Findings {
     pub fn disagrees(&self) -> bool {
@@ -81,6 +102,43 @@ impl Findings {
             || !self.unknown_fields.is_empty()
             || !self.unknown_enum_values.is_empty()
     }
+
+    /// Moves the fields of [`KNOWN_BEYOND_SPEC`] for `endpoint` from
+    /// `unknown_fields` to `known_fields`.
+    pub fn set_aside_known_fields(&mut self, endpoint: &str) {
+        let (known, unknown): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unknown_fields)
+            .into_iter()
+            .partition(|field| known_evidence(endpoint, &field.path).is_some());
+        self.unknown_fields = unknown;
+        self.known_fields = known
+            .into_iter()
+            .filter_map(|field| {
+                Some(KnownField {
+                    evidence: known_evidence(endpoint, &field.path)?,
+                    path: field.path,
+                    types: field.types,
+                    count: field.count,
+                })
+            })
+            .collect();
+    }
+}
+
+fn known_evidence(endpoint: &str, path: &SafePath) -> Option<&'static str> {
+    let path = path.to_string();
+    KNOWN_BEYOND_SPEC
+        .iter()
+        .find(|(name, field, _)| *name == endpoint && *field == path)
+        .map(|(_, _, evidence)| *evidence)
+}
+
+/// A field of [`KNOWN_BEYOND_SPEC`] that was seen.
+#[derive(Debug, Serialize)]
+pub struct KnownField {
+    pub path: SafePath,
+    pub types: BTreeMap<JsonType, u64>,
+    pub count: u64,
+    pub evidence: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,17 +210,26 @@ pub struct FieldModel {
 }
 
 /// Why a request failed, without Oura's message (which may quote input).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ErrorKind {
-    RateLimited { retry_after_seconds: Option<u64> },
+    RateLimited {
+        retry_after_seconds: Option<u64>,
+    },
     NotLoggedIn,
     LoginRejected,
+    /// HTTP 401 naming a scope the login lacks. The scope's name is API
+    /// vocabulary, kept only if it is token-shaped.
+    MissingScope {
+        scope: Option<EnumValue>,
+    },
     Forbidden,
     NotFound,
     BadRequest,
     Validation,
-    Http { status: u16 },
+    Http {
+        status: u16,
+    },
     Network,
     InvalidResponse,
     InvalidArgument,
@@ -181,6 +248,9 @@ impl ErrorKind {
             }
             // OAuth: the token endpoint refused to refresh the login.
             E::Unauthorized { .. } | E::OAuth { .. } => Self::LoginRejected,
+            E::InsufficientScope { scope, .. } => Self::MissingScope {
+                scope: scope.as_ref().map(|s| EnumValue::vet(s.as_str())),
+            },
             E::Forbidden { .. } => Self::Forbidden,
             E::NotFound { .. } => Self::NotFound,
             E::BadRequest { .. } => Self::BadRequest,
@@ -193,8 +263,9 @@ impl ErrorKind {
         }
     }
 
-    /// Whether every later request would fail the same way.
-    pub fn stops_the_run(self) -> bool {
+    /// Whether every later request would fail the same way. A missing scope
+    /// does not: other endpoints need other scopes.
+    pub fn stops_the_run(&self) -> bool {
         matches!(
             self,
             Self::RateLimited { .. } | Self::NotLoggedIn | Self::LoginRejected
@@ -215,6 +286,13 @@ impl fmt::Display for ErrorKind {
             Self::LoginRejected => {
                 f.write_str("the login was rejected (HTTP 401); run `ouraring login`")
             }
+            Self::MissingScope { scope: Some(scope) } => write!(
+                f,
+                "the login lacks the {scope} scope (HTTP 401); log in again granting it"
+            ),
+            Self::MissingScope { scope: None } => f.write_str(
+                "the login lacks a scope this endpoint needs (HTTP 401); log in again granting it",
+            ),
             Self::Forbidden => f.write_str(
                 "HTTP 403: the login lacks the scope for this data, or the membership has expired",
             ),
@@ -234,7 +312,8 @@ impl fmt::Display for ErrorKind {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Probes {
-    pub end_date: Option<Probe<EndDate>>,
+    /// One per daily collection that had a document in the range.
+    pub end_date: Vec<Probe<EndDate>>,
     pub end_datetime: Option<Probe<EndDatetime>>,
     pub window_boundaries: Vec<WindowBoundaries>,
     pub stability: Option<Probe<Stability>>,
@@ -261,6 +340,10 @@ pub enum ProbeResult<T> {
 pub enum Bound {
     Inclusive,
     Exclusive,
+    /// `start_date` excluded and `end_date` included: the endpoint answers as
+    /// if its days were shifted by one (production's `daily_activity` and
+    /// `sleep`, 2026-12-06).
+    Shifted,
     Inconclusive,
 }
 
@@ -269,6 +352,7 @@ impl fmt::Display for Bound {
         f.write_str(match self {
             Self::Inclusive => "inclusive",
             Self::Exclusive => "exclusive",
+            Self::Shifted => "shifted by one day",
             Self::Inconclusive => "inconclusive",
         })
     }
@@ -294,10 +378,13 @@ impl EndDate {
         two_day_has_d: bool,
         two_day_has_d_plus_1: bool,
     ) -> Self {
-        let end_date = match (one_day_has_d, two_day_has_d) {
-            (true, _) => Bound::Inclusive,
-            (false, true) => Bound::Exclusive,
-            (false, false) => Bound::Inconclusive,
+        let end_date = match (one_day_has_d, two_day_has_d, two_day_has_d_plus_1) {
+            (true, _, _) => Bound::Inclusive,
+            (false, true, _) => Bound::Exclusive,
+            // Day d has a document, yet neither request returned it, while
+            // [d, d+1] returned day d+1.
+            (false, false, true) => Bound::Shifted,
+            (false, false, false) => Bound::Inconclusive,
         };
         Self {
             one_day_documents,
@@ -486,30 +573,34 @@ impl Report {
 
     fn write_probes(&self, out: &mut String) -> fmt::Result {
         let probes = &self.probes;
-        match &probes.end_date {
-            Some(Probe {
-                endpoint,
-                result: ProbeResult::Done(p),
-            }) => writeln!(
-                out,
-                "- end_date is **{}** ({endpoint}, for a day d with data): \
-                 [d, d] returned {} documents (day d: {}); [d, d+1] returned {} \
-                 (day d: {}, day d+1: {})",
-                p.end_date,
-                p.one_day_documents,
-                yes_no(p.one_day_has_d),
-                p.two_day_documents,
-                yes_no(p.two_day_has_d),
-                yes_no(p.two_day_has_d_plus_1)
-            )?,
-            Some(Probe {
-                endpoint,
-                result: ProbeResult::Failed { error },
-            }) => writeln!(out, "- end_date ({endpoint}): failed: {error}")?,
-            None => writeln!(
+        if probes.end_date.is_empty() {
+            writeln!(
                 out,
                 "- end_date: not probed (no daily collection had a document in the range)"
-            )?,
+            )?;
+        }
+        for probe in &probes.end_date {
+            match probe {
+                Probe {
+                    endpoint,
+                    result: ProbeResult::Done(p),
+                } => writeln!(
+                    out,
+                    "- end_date is **{}** ({endpoint}, for a day d with data): \
+                     [d, d] returned {} documents (day d: {}); [d, d+1] returned {} \
+                     (day d: {}, day d+1: {})",
+                    p.end_date,
+                    p.one_day_documents,
+                    yes_no(p.one_day_has_d),
+                    p.two_day_documents,
+                    yes_no(p.two_day_has_d),
+                    yes_no(p.two_day_has_d_plus_1)
+                )?,
+                Probe {
+                    endpoint,
+                    result: ProbeResult::Failed { error },
+                } => writeln!(out, "- end_date ({endpoint}): failed: {error}")?,
+            }
         }
         match &probes.end_datetime {
             Some(Probe {
@@ -741,7 +832,7 @@ fn write_endpoint(out: &mut String, e: &EndpointReport) -> fmt::Result {
     let f = &e.findings;
     let requests = plural(e.requests, "request", "requests");
     let documents = plural(f.documents, "document", "documents");
-    match e.status {
+    match &e.status {
         Status::NotInTheSandbox => {
             return writeln!(out, "- {}: not in the sandbox, not checked", e.endpoint);
         }
@@ -795,6 +886,16 @@ fn write_endpoint(out: &mut String, e: &EndpointReport) -> fmt::Result {
             out,
             "  - unknown {} value at `{}`: {} (×{})",
             value.enum_type, value.path, value.value, value.count
+        )?;
+    }
+    for field in &f.known_fields {
+        writeln!(
+            out,
+            "  - known field outside the spec `{}` ({}), in {} (seen before: {})",
+            field.path,
+            types(&field.types),
+            plural(field.count, "document", "documents"),
+            field.evidence
         )?;
     }
     Ok(())
@@ -978,6 +1079,10 @@ mod tests {
         ];
         assert!(stopping.iter().all(|e| e.stops_the_run()));
         let continuing = [
+            ErrorKind::MissingScope {
+                scope: Some(EnumValue::vet("stress")),
+            },
+            ErrorKind::MissingScope { scope: None },
             ErrorKind::Forbidden,
             ErrorKind::NotFound,
             ErrorKind::Http { status: 500 },
@@ -996,6 +1101,10 @@ mod tests {
         assert_eq!(
             EndDate::new(0, false, 1, true, false).end_date,
             Bound::Exclusive
+        );
+        assert_eq!(
+            EndDate::new(0, false, 1, false, true).end_date,
+            Bound::Shifted
         );
         assert_eq!(
             EndDate::new(0, false, 0, false, false).end_date,

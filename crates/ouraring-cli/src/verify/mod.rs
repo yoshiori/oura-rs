@@ -101,12 +101,12 @@ pub async fn run(
         let checked =
             check_endpoint(&mut fetcher, endpoint, options, series_range, &mut memo).await;
         let _ = writeln!(stderr, "ouraring: verify: {}", progress(&checked));
-        if let Status::Failed { error } = checked.status
+        if let Status::Failed { error } = &checked.status
             && error.stops_the_run()
         {
             stopped = Some(Stopped {
                 endpoint: endpoint.name,
-                error,
+                error: error.clone(),
                 not_attempted: options.endpoints[i + 1..].iter().map(|e| e.name).collect(),
             });
         }
@@ -171,7 +171,7 @@ pub async fn run(
 }
 
 fn progress(e: &EndpointReport) -> String {
-    match e.status {
+    match &e.status {
         Status::Checked => format!(
             "{}: {} in {}",
             e.endpoint,
@@ -243,8 +243,10 @@ impl Fetcher<'_> {
 /// Response material the probes need, kept in memory only.
 #[derive(Default)]
 struct Memo {
-    /// A daily collection and a day in the range on which it has a document.
-    day: Option<(&'static str, Date)>,
+    /// Each daily collection's days in the range that have a document, in
+    /// table order: `end_date` is probed on each, since its meaning differs
+    /// between endpoints.
+    days: Vec<(&'static str, BTreeSet<Date>)>,
     /// The time of a heart rate sample.
     sample_at: Option<Timestamp>,
     /// The first listed document of each collection and listing, by ID.
@@ -263,12 +265,20 @@ impl Memo {
             self.first
                 .push((endpoint.name, id.to_owned(), item.clone()));
         }
-        if self.day.is_none()
-            && endpoint.kind == EndpointKind::Collection
-            && let Some(day) = day_of(item)
+        if let Some(field) = endpoint.day_field
+            && let Some(day) = day_of(item, field)
             && (options.since..=options.until).contains(&day)
         {
-            self.day = Some((endpoint.name, day));
+            match self
+                .days
+                .iter_mut()
+                .find(|(name, _)| *name == endpoint.name)
+            {
+                Some((_, days)) => {
+                    days.insert(day);
+                }
+                None => self.days.push((endpoint.name, BTreeSet::from([day]))),
+            }
         }
         if self.sample_at.is_none() && endpoint.name == PROBED_SERIES {
             self.sample_at = timestamp_of(item);
@@ -276,8 +286,17 @@ impl Memo {
     }
 }
 
-fn day_of(item: &Value) -> Option<Date> {
-    item.get("day")?.as_str()?.parse().ok()
+fn day_of(item: &Value, field: &str) -> Option<Date> {
+    item.get(field)?.as_str()?.parse().ok()
+}
+
+/// The day to probe `end_date` on: the first day `d` whose next day has a
+/// document too, so that a shift by one day shows; else the first day.
+fn probe_day(days: &BTreeSet<Date>) -> Option<Date> {
+    days.iter()
+        .copied()
+        .find(|d| d.tomorrow().is_ok_and(|next| days.contains(&next)))
+        .or_else(|| days.first().copied())
 }
 
 fn timestamp_of(item: &Value) -> Option<Timestamp> {
@@ -349,13 +368,15 @@ async fn check_endpoint(
             Err(Some(error)) => Status::Failed { error },
         }
     };
+    let mut findings = scan.tally.map(Tally::finish).unwrap_or_default();
+    findings.set_aside_known_fields(endpoint.name);
     EndpointReport {
         endpoint: endpoint.name,
         status,
         requests: fetcher.requests - before,
         pages: scan.pages,
         pages_with_next_token: scan.pages_with_next_token,
-        findings: scan.tally.map(Tally::finish).unwrap_or_default(),
+        findings,
     }
 }
 
@@ -533,9 +554,18 @@ async fn run_probes(
         }
     }
 
-    if let Some((endpoint, day)) = memo.day {
-        let result = settle(endpoint, probe_end_date(fetcher, endpoint, day).await)?;
-        probes.end_date = Some(Probe { endpoint, result });
+    for (endpoint, days) in &memo.days {
+        let (Some(day), Some(field)) = (
+            probe_day(days),
+            resolve_endpoint(endpoint).ok().and_then(|e| e.day_field),
+        ) else {
+            continue;
+        };
+        let result = settle(
+            endpoint,
+            probe_end_date(fetcher, endpoint, field, day).await,
+        )?;
+        probes.end_date.push(Probe { endpoint, result });
     }
     if let Some(at) = memo.sample_at {
         let result = settle(PROBED_SERIES, probe_end_datetime(fetcher, at).await)?;
@@ -565,6 +595,7 @@ async fn run_probes(
 async fn probe_end_date(
     fetcher: &mut Fetcher<'_>,
     endpoint: &str,
+    field: &str,
     day: Date,
 ) -> Result<EndDate, ouraring::Error> {
     let next = day.tomorrow().unwrap_or(day);
@@ -586,7 +617,7 @@ async fn probe_end_date(
             ],
         )
         .await?;
-    let has = |items: &[Value], d: Date| items.iter().any(|item| day_of(item) == Some(d));
+    let has = |items: &[Value], d: Date| items.iter().any(|item| day_of(item, field) == Some(d));
     Ok(EndDate::new(
         one_day.len() as u64,
         has(&one_day, day),

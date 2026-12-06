@@ -24,7 +24,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// [`TokenSource`](Self::TokenSource) (no access token could be obtained,
 /// [`Client`](crate::Client) only), one of the HTTP status errors
 /// ([`BadRequest`](Self::BadRequest), [`Unauthorized`](Self::Unauthorized),
-/// [`Forbidden`](Self::Forbidden), [`NotFound`](Self::NotFound),
+/// [`InsufficientScope`](Self::InsufficientScope) ([`Client`](crate::Client)
+/// only), [`Forbidden`](Self::Forbidden), [`NotFound`](Self::NotFound),
 /// [`Validation`](Self::Validation), [`RateLimited`](Self::RateLimited),
 /// [`Api`](Self::Api)), [`Transport`](Self::Transport) (the request could
 /// not be sent or the response not read) and [`Decode`](Self::Decode) (a
@@ -49,7 +50,9 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub enum Error {
     /// HTTP 401. From a [`Client`](crate::Client): the access token was
     /// rejected, and the [`TokenSource`](crate::TokenSource) did not supply a
-    /// different one (or the retry with it was rejected too). From
+    /// different one (or the retry with it was rejected too); a 401 that
+    /// names a missing scope is [`InsufficientScope`](Self::InsufficientScope)
+    /// instead. From
     /// [`webhook::Admin`](crate::webhook::Admin): the client ID or secret was
     /// missing or rejected. `credentials` says which.
     #[non_exhaustive]
@@ -58,6 +61,25 @@ pub enum Error {
         detail: String,
         /// Which credentials Oura rejected.
         credentials: CredentialKind,
+    },
+
+    /// HTTP 401 from a [`Client`](crate::Client) whose `detail` says the
+    /// access token was not granted the scope this data needs, such as
+    /// "Token is not authorized access stress scope." (Oura answers a missing
+    /// scope with 401, not 403).
+    ///
+    /// The token itself is fine, so it is neither renewed nor retried: a
+    /// renewed token carries the same scopes. The user has to log in again
+    /// and grant the scope. Other endpoints still work with the same token.
+    #[non_exhaustive]
+    InsufficientScope {
+        /// The scope named in `detail`, if it could be read from it (Oura's
+        /// wording is not documented). It may be
+        /// [`Scope::Unknown`](crate::oauth::Scope::Unknown) for a scope this
+        /// version does not name.
+        scope: Option<crate::oauth::Scope>,
+        /// The `detail` message from Oura.
+        detail: String,
     },
 
     /// HTTP 403. From a [`Client`](crate::Client): the token is valid but may
@@ -213,6 +235,24 @@ impl fmt::Display for Error {
                 detail,
                 credentials,
             } => f.write_str(&unauthorized_message(detail, *credentials)),
+            Self::InsufficientScope {
+                scope: Some(scope),
+                detail,
+            } => write!(
+                f,
+                "the Oura login was not granted the `{scope}` scope this data needs (HTTP 401: \
+                 {detail}); run the OAuth login flow again, requesting `{scope}`, and have \
+                 the user keep it selected on the consent page"
+            ),
+            Self::InsufficientScope {
+                scope: None,
+                detail,
+            } => write!(
+                f,
+                "the Oura login was not granted a scope this data needs (HTTP 401: {detail}); \
+                 run the OAuth login flow again, requesting the scope the message names, and \
+                 have the user keep it selected on the consent page"
+            ),
             Self::Forbidden {
                 detail,
                 credentials,
@@ -315,7 +355,7 @@ impl Error {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::BadRequest { .. } => Some(400),
-            Self::Unauthorized { .. } => Some(401),
+            Self::Unauthorized { .. } | Self::InsufficientScope { .. } => Some(401),
             Self::Forbidden { .. } => Some(403),
             Self::NotFound { .. } => Some(404),
             Self::Validation { .. } => Some(422),
@@ -669,6 +709,34 @@ mod tests {
                 assert!(!message.contains(needle), "{message:?} has {needle:?}");
             }
         }
+    }
+
+    #[test]
+    fn insufficient_scope_names_the_scope_and_the_remedy() {
+        let named = Error::InsufficientScope {
+            scope: Some(crate::oauth::Scope::Stress),
+            detail: "Token is not authorized access stress scope.".into(),
+        };
+        let message = named.to_string();
+        for needle in [
+            "not granted the `stress` scope",
+            "HTTP 401: Token is not authorized access stress scope.",
+            "login flow again, requesting `stress`",
+        ] {
+            assert!(message.contains(needle), "{message:?} lacks {needle:?}");
+        }
+        for wrong in ["expired", "revoked", "refresh"] {
+            assert!(!message.contains(wrong), "{message:?} has {wrong:?}");
+        }
+        assert_eq!(named.status(), Some(401));
+        let unnamed = Error::InsufficientScope {
+            scope: None,
+            detail: "Token is not authorized to access this scope.".into(),
+        };
+        let message = unnamed.to_string();
+        assert!(message.contains("not granted a scope"), "{message}");
+        assert!(message.contains("login flow again"), "{message}");
+        assert_eq!(unnamed.status(), Some(401));
     }
 
     #[test]

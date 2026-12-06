@@ -57,4 +57,4 @@ pub struct ReadinessContributors {
 }
 
 impl_extra!(DailyReadiness, ReadinessContributors);
-document!(DailyReadiness, "daily_readiness");
+document!(DailyReadiness, "daily_readiness", day);

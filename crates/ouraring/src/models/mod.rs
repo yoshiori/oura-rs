@@ -129,12 +129,18 @@ macro_rules! impl_extra {
 // Path-based access for models defined outside this module (`webhook`).
 pub(crate) use {impl_extra, string_enum};
 
-/// Implements [`Document`](crate::Document) for a model.
+/// Implements [`Document`](crate::Document) for a model whose day is the
+/// required `Date` field `$day`.
 macro_rules! document {
-    ($name:ident, $path:literal) => {
+    ($name:ident, $path:literal, $day:ident) => {
         impl crate::endpoint::sealed::Sealed for $name {}
         impl crate::Document for $name {
             const PATH: &'static str = $path;
+            const DAY_FIELD: &'static str = stringify!($day);
+
+            fn day(&self) -> ::jiff::civil::Date {
+                self.$day
+            }
         }
     };
 }
@@ -145,6 +151,10 @@ macro_rules! sample {
         impl crate::endpoint::sealed::Sealed for $name {}
         impl crate::Sample for $name {
             const PATH: &'static str = $path;
+
+            fn timestamp(&self) -> ::jiff::Timestamp {
+                self.timestamp
+            }
         }
     };
 }

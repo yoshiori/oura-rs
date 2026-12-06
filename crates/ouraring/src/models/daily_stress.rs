@@ -34,4 +34,4 @@ string_enum! {
 }
 
 impl_extra!(DailyStress);
-document!(DailyStress, "daily_stress");
+document!(DailyStress, "daily_stress", day);

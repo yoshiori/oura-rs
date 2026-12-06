@@ -47,4 +47,4 @@ pub struct SleepContributors {
 }
 
 impl_extra!(DailySleep, SleepContributors);
-document!(DailySleep, "daily_sleep");
+document!(DailySleep, "daily_sleep", day);

@@ -27,18 +27,22 @@ fn bearer(token: &str) -> wiremock::matchers::HeaderExactMatcher {
     header("authorization", format!("Bearer {token}").as_str())
 }
 
+/// `--since` / `--until` are inclusive whatever the endpoint does with
+/// `start_date` / `end_date`: the request is a day wider on each side, and
+/// the documents of other days are not printed.
 #[tokio::test]
 async fn list_follows_pages_and_prints_json_lines() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/usercollection/daily_sleep"))
-        .and(query_param("start_date", "2026-11-01"))
-        .and(query_param("end_date", "2026-11-03"))
+        .and(query_param("start_date", "2026-10-31"))
+        .and(query_param("end_date", "2026-11-04"))
         .and(query_param_is_missing("next_token"))
         .and(bearer(STORED_ACCESS))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [
-                {"id": "a", "score": 80, "not_in_the_spec": {"kept": [1, 2]}},
+                {"id": "early", "day": "2026-10-31"},
+                {"id": "a", "day": "2026-11-01", "score": 80, "not_in_the_spec": {"kept": [1, 2]}},
                 {"id": "b", "score": null},
             ],
             "next_token": "page-2",
@@ -48,11 +52,11 @@ async fn list_follows_pages_and_prints_json_lines() {
         .await;
     Mock::given(method("GET"))
         .and(path("/v2/usercollection/daily_sleep"))
-        .and(query_param("start_date", "2026-11-01"))
+        .and(query_param("start_date", "2026-10-31"))
         .and(query_param("next_token", "page-2"))
         .and(bearer(STORED_ACCESS))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": [{"id": "c"}],
+            "data": [{"id": "c", "day": "2026-11-03"}, {"id": "late", "day": "2026-11-04"}],
             "next_token": null,
         })))
         .expect(1)
@@ -73,9 +77,9 @@ async fn list_follows_pages_and_prints_json_lines() {
     output.assert_success();
     assert_eq!(
         output.stdout,
-        "{\"id\":\"a\",\"not_in_the_spec\":{\"kept\":[1,2]},\"score\":80}\n\
+        "{\"day\":\"2026-11-01\",\"id\":\"a\",\"not_in_the_spec\":{\"kept\":[1,2]},\"score\":80}\n\
          {\"id\":\"b\",\"score\":null}\n\
-         {\"id\":\"c\"}\n"
+         {\"day\":\"2026-11-03\",\"id\":\"c\"}\n"
     );
     assert_eq!(output.stderr, "");
 }
@@ -108,6 +112,60 @@ async fn list_of_a_series_sends_whole_days_as_datetimes() {
 
     output.assert_success();
     assert_eq!(output.stdout.lines().count(), 1, "{output:#?}");
+}
+
+/// Oura includes both bounds of a series request, so the sample on the
+/// instant two 30-day windows share comes back twice; it is printed once.
+#[tokio::test]
+async fn a_sample_on_a_window_boundary_is_printed_once() {
+    let server = MockServer::start().await;
+    let boundary = json!({"bpm": 2, "source": "rest", "timestamp": "2026-01-31T00:00:00+00:00"});
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/heartrate"))
+        .and(query_param("end_datetime", "2026-01-31T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                {"bpm": 1, "source": "rest", "timestamp": "2026-01-30T23:59:59+00:00"},
+                boundary,
+            ],
+            "next_token": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/heartrate"))
+        .and(query_param("start_datetime", "2026-01-31T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [boundary, {"bpm": 3, "source": "rest", "timestamp": "2026-02-01T00:00:00+00:00"}],
+            "next_token": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let sandbox = Sandbox::new(&server.uri()).with_app().env("TZ", "UTC");
+    sandbox.store_valid_tokens();
+
+    let output = sandbox.run(&[
+        "list",
+        "heartrate",
+        "--since",
+        "2026-01-01",
+        "--until",
+        "2026-02-10",
+    ]);
+
+    output.assert_success();
+    let bpm: Vec<i64> = output
+        .stdout
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["bpm"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(bpm, [1, 2, 3]);
 }
 
 #[tokio::test]
@@ -374,6 +432,29 @@ async fn login_receives_the_redirect_on_the_local_port() {
     assert!(!page.contains(&verifiers[0]) && !page.contains(NEW_ACCESS));
 }
 
+/// A busy port (8765 by default) fails before the user approves anything,
+/// and the message names the way out.
+#[tokio::test]
+async fn login_on_a_busy_port_fails_before_showing_the_url() {
+    let server = MockServer::start().await;
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let sandbox = Sandbox::new(&server.uri()).with_app().env(
+        "OURA_REDIRECT_URI",
+        &format!("http://localhost:{port}/callback"),
+    );
+
+    let output = sandbox.run(&["login"]);
+
+    output.assert_failure(1, &format!("could not listen on 127.0.0.1:{port}"));
+    assert!(
+        output.stderr.contains("ouraring login --manual"),
+        "{output:#?}"
+    );
+    assert!(!output.stderr.contains("/oauth/authorize"), "{output:#?}");
+    drop(busy);
+}
+
 #[tokio::test]
 async fn login_on_the_local_port_rejects_another_state() {
     let server = MockServer::start().await;
@@ -474,8 +555,8 @@ async fn sandbox_list_uses_the_sandbox_path_without_any_configuration() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/sandbox/usercollection/vO2_max"))
-        .and(query_param("start_date", "2026-11-01"))
-        .and(query_param("end_date", "2026-11-04"))
+        .and(query_param("start_date", "2026-10-31"))
+        .and(query_param("end_date", "2026-11-05"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [{"id": "v"}],
             "next_token": null,

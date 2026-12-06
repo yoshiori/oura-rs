@@ -245,12 +245,13 @@ async fn first_sync_writes_the_expected_files() {
     .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
     .collect();
     assert_eq!(setup.snapshot(), expected);
-    // Today is included: end_date is tomorrow.
+    // Today is included: end_date is tomorrow. The start is a day early,
+    // since daily_activity and sleep answer as if shifted by one day.
     let requests = setup.requests_to("daily_sleep").await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
         query(&requests[0]),
-        pairs(&[("start_date", "2026-12-01"), ("end_date", "2026-12-06")])
+        pairs(&[("start_date", "2026-11-30"), ("end_date", "2026-12-06")])
     );
     let requests = setup.requests_to("heartrate").await;
     assert_eq!(requests.len(), 1);
@@ -318,12 +319,13 @@ async fn a_second_run_requests_only_the_overlap_and_changes_nothing() {
             .contains("heartrate: 4 fetched, 0 new, 0 updated, 0 removed, 0 day files written"),
         "{output:#?}"
     );
-    // 7 days before the newest stored day (2026-12-03) through tomorrow.
+    // 7 days before the newest stored day (2026-12-03), and one more, through
+    // tomorrow.
     let requests = setup.requests_to("daily_sleep").await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
         query(&requests[0]),
-        pairs(&[("start_date", "2026-11-26"), ("end_date", "2026-12-06")])
+        pairs(&[("start_date", "2026-11-25"), ("end_date", "2026-12-06")])
     );
     // 2 UTC days before the newest day file (2026-12-02).
     let requests = setup.requests_to("heartrate").await;
@@ -335,6 +337,48 @@ async fn a_second_run_requests_only_the_overlap_and_changes_nothing() {
             ("end_datetime", "2026-12-06T00:00:00Z")
         ])
     );
+}
+
+/// Oura includes both bounds of a series request, so the sample on the
+/// instant two windows share comes in both responses; it is counted and
+/// stored once.
+#[tokio::test]
+async fn a_sample_on_a_window_boundary_is_stored_once() {
+    let setup = Setup::new().await;
+    let boundary = json!({"bpm": 2, "source": "rest", "timestamp": "2026-10-31T00:00:00+00:00"});
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/heartrate")))
+        .and(query_param("end_datetime", "2026-10-31T00:00:00Z"))
+        .respond_with(ok(json!([
+            {"bpm": 1, "source": "rest", "timestamp": "2026-10-30T23:59:59+00:00"},
+            boundary,
+        ])))
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/heartrate")))
+        .and(query_param("start_datetime", "2026-10-31T00:00:00Z"))
+        .respond_with(ok(json!([boundary])))
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/heartrate")))
+        .and(query_param("start_datetime", "2026-11-30T00:00:00Z"))
+        .respond_with(ok(json!([])))
+        .mount(&setup.server)
+        .await;
+
+    let output = setup.sync(&["--endpoints", "heartrate", "--since", "2026-10-01"]);
+
+    output.assert_success();
+    assert!(
+        output
+            .stderr
+            .contains("heartrate: 2 fetched, 2 new, 0 updated, 0 removed, 2 day files written"),
+        "{output:#?}"
+    );
+    assert_eq!(setup.read("heartrate/2026-10-31.jsonl").lines().count(), 1);
+    assert_eq!(setup.requests_to("heartrate").await.len(), 3);
 }
 
 #[tokio::test]
@@ -360,7 +404,7 @@ async fn since_on_a_later_run_backfills_but_never_starts_later() {
         .iter()
         .map(|r| query(r)[0].1.clone())
         .collect();
-    assert_eq!(starts, ["2026-06-01", "2026-11-26"]);
+    assert_eq!(starts, ["2026-05-31", "2026-11-25"]);
 }
 
 #[tokio::test]
@@ -412,7 +456,7 @@ async fn full_refetches_from_since_and_keeps_older_documents() {
     );
     Mock::given(method("GET"))
         .and(path(format!("{PREFIX}/tag")))
-        .and(query_param("start_date", "2026-11-01"))
+        .and(query_param("start_date", "2026-10-31"))
         .and(query_param("end_date", "2026-12-06"))
         .respond_with(ok(json!([{"id": "t1", "day": "2026-12-04", "x": 1}])))
         .expect(1)
@@ -445,7 +489,7 @@ async fn pages_are_followed() {
     Mock::given(method("GET"))
         .and(path(format!("{PREFIX}/workout")))
         .and(query_param("next_token", "page-2"))
-        .and(query_param("start_date", "2026-12-01"))
+        .and(query_param("start_date", "2026-11-30"))
         .respond_with(ok(json!([{"id": "w1", "day": "2026-12-01"}])))
         .expect(1)
         .mount(&setup.server)
@@ -677,7 +721,7 @@ async fn an_endpoint_without_data_counts_as_synced() {
     assert_eq!(tags.len(), 2);
     assert_eq!(
         query(&tags[1])[0],
-        pairs(&[("start_date", "2026-11-28")])[0]
+        pairs(&[("start_date", "2026-11-27")])[0]
     );
     // The first run asked in 30-day windows from 2026-01-01; the second asks once.
     let battery = setup.requests_to("ring_battery_level").await;
@@ -831,6 +875,64 @@ async fn a_rejected_login_stops_the_run() {
             "{endpoint} was requested"
         );
     }
+}
+
+/// Oura answers a missing scope with 401; that is a problem of the endpoint,
+/// not of the login, so the other endpoints are still synced and the token
+/// is not refreshed.
+#[tokio::test]
+async fn a_missing_scope_fails_only_its_endpoint() {
+    let setup = Setup::new().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/daily_resilience")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "Token is not authorized access stress scope."
+        })))
+        .expect(1)
+        .mount(&setup.server)
+        .await;
+    for endpoint in ["ring_battery_level", "ring_configuration"] {
+        Mock::given(method("GET"))
+            .and(path(format!("{PREFIX}/{endpoint}")))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+                "detail": "Token is not authorized access ring_configuration scope."
+            })))
+            .expect(1)
+            .mount(&setup.server)
+            .await;
+    }
+    setup.mount_empty_fallback().await;
+
+    let output = setup.sync(&["--since", "2026-12-01"]);
+
+    output.assert_failure(
+        1,
+        "3 of 18 endpoints failed (daily_resilience, ring_battery_level, ring_configuration)",
+    );
+    assert!(
+        output.stderr.contains(
+            "ouraring: daily_resilience: failed: the Oura login was not granted the `stress` \
+             scope"
+        ),
+        "{output:#?}"
+    );
+    assert!(
+        output
+            .stderr
+            .contains("with this CLI, run `ouraring login` (its default scopes include `stress`)"),
+        "{output:#?}"
+    );
+    assert!(!output.stderr.contains("stopped after"), "{output:#?}");
+    for endpoint in SYNCED {
+        assert_eq!(setup.requests_to(endpoint).await.len(), 1, "{endpoint}");
+    }
+    assert!(setup.file("daily_sleep.jsonl").exists());
 }
 
 #[tokio::test]

@@ -50,6 +50,7 @@ impl SyncKind {
 pub struct Target {
     name: &'static str,
     kind: SyncKind,
+    day_field: Option<&'static str>,
 }
 
 impl Target {
@@ -63,15 +64,11 @@ impl Target {
     }
 
     /// The document field that orders a collection file (and whose newest
-    /// value is the stored state). Every collection in spec 1.43 has a
-    /// required `day` except `enhanced_tag` and `rest_mode_period`, whose
-    /// required day is `start_day`. Listings are ordered by `id` alone.
+    /// value is the stored state): the library's
+    /// [`EndpointInfo::day_field`](ouraring::EndpointInfo::day_field), `day`
+    /// or `start_day`. Listings are ordered by `id` alone.
     pub fn day_field(&self) -> Option<&'static str> {
-        match (self.kind, self.name) {
-            (SyncKind::Listing | SyncKind::Series, _) => None,
-            (SyncKind::Collection, "enhanced_tag" | "rest_mode_period") => Some("start_day"),
-            (SyncKind::Collection, _) => Some("day"),
-        }
+        self.day_field
     }
 
     /// Whether two samples at the same instant are told apart by `source`.
@@ -106,6 +103,7 @@ pub fn select(names: &[String]) -> Result<Vec<Target>, CliError> {
             SyncKind::of(endpoint.kind).map(|kind| Target {
                 name: endpoint.name,
                 kind,
+                day_field: endpoint.day_field,
             })
         })
         .collect())
@@ -240,12 +238,18 @@ fn plan_one(target: Target, stored: Stored, options: Options, today: Today) -> O
     // A stored day in the future (a clock or time-zone change) must not
     // produce an empty range.
     .min(day_today);
-    // Today must be included. The sandbox treats `end_date` as exclusive and
-    // the real API's bound is not known yet, so the range ends tomorrow
-    // (series: at the start of tomorrow, UTC).
+    // Today must be included. The sandbox treats `end_date` as exclusive, so
+    // the range ends tomorrow (series: at the start of tomorrow, UTC).
     let end = day_today.tomorrow().unwrap_or(day_today);
     Some(match target.kind {
-        SyncKind::Collection => Fetch::Days { start, end },
+        // Production's daily_activity and sleep answer as if their days were
+        // shifted by one (start_date=d returns day d+1 first), so the request
+        // starts a day before the first wanted day. What comes back from
+        // outside the range is stored too: it is Oura's data all the same.
+        SyncKind::Collection => Fetch::Days {
+            start: start.yesterday().unwrap_or(start),
+            end,
+        },
         _ => Fetch::Windows(
             DateTimeRange::new(utc_midnight(start), utc_midnight(end))
                 .windows()
@@ -349,15 +353,18 @@ mod tests {
             vec![
                 Target {
                     name: "heartrate",
-                    kind: SyncKind::Series
+                    kind: SyncKind::Series,
+                    day_field: None,
                 },
                 Target {
                     name: "vO2_max",
-                    kind: SyncKind::Collection
+                    kind: SyncKind::Collection,
+                    day_field: Some("day"),
                 },
                 Target {
                     name: "workout",
-                    kind: SyncKind::Collection
+                    kind: SyncKind::Collection,
+                    day_field: Some("day"),
                 },
             ]
         );
@@ -380,11 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn a_first_run_starts_at_since_and_ends_tomorrow() {
+    fn a_first_run_starts_the_day_before_since_and_ends_tomorrow() {
         assert_eq!(
             plan_for("daily_sleep", Stored::Missing, since(date(2026, 11, 1))).unwrap(),
             Fetch::Days {
-                start: date(2026, 11, 1),
+                start: date(2026, 10, 31),
                 end: date(2026, 12, 6)
             }
         );
@@ -426,7 +433,7 @@ mod tests {
             )
             .unwrap(),
             Fetch::Days {
-                start: date(2026, 11, 27),
+                start: date(2026, 11, 26),
                 end: date(2026, 12, 6)
             }
         );
@@ -446,7 +453,7 @@ mod tests {
         assert_eq!(
             plan_for("tag", Stored::Empty, Options::default()).unwrap(),
             Fetch::Days {
-                start: date(2026, 11, 28),
+                start: date(2026, 11, 27),
                 end: date(2026, 12, 6)
             }
         );
@@ -462,14 +469,14 @@ mod tests {
         assert_eq!(
             plan_for("daily_sleep", stored, since(date(2026, 1, 1))).unwrap(),
             Fetch::Days {
-                start: date(2026, 1, 1),
+                start: date(2025, 12, 31),
                 end: date(2026, 12, 6)
             }
         );
         assert_eq!(
             plan_for("daily_sleep", stored, since(date(2026, 12, 3))).unwrap(),
             Fetch::Days {
-                start: date(2026, 11, 24),
+                start: date(2026, 11, 23),
                 end: date(2026, 12, 6)
             }
         );
@@ -490,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn full_ignores_the_stored_state_and_starts_at_since() {
+    fn full_ignores_the_stored_state_and_starts_the_day_before_since() {
         let full = Options {
             since: Some(date(2026, 11, 30)),
             full: true,
@@ -504,7 +511,7 @@ mod tests {
             assert_eq!(
                 plan_for("daily_sleep", stored, full).unwrap(),
                 Fetch::Days {
-                    start: date(2026, 11, 30),
+                    start: date(2026, 11, 29),
                     end: date(2026, 12, 6)
                 }
             );
@@ -555,7 +562,7 @@ mod tests {
             )
             .unwrap(),
             Fetch::Days {
-                start: date(2026, 12, 5),
+                start: date(2026, 12, 4),
                 end: date(2026, 12, 6)
             }
         );

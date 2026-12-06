@@ -64,4 +64,4 @@ string_enum! {
 }
 
 impl_extra!(Workout);
-document!(Workout, "workout");
+document!(Workout, "workout", day);

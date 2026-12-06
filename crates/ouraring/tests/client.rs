@@ -105,7 +105,8 @@ async fn pages_follow_next_token() {
     let ids: Vec<&str> = days.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(ids, ["a", "b", "c", "d"]);
     let queries: Vec<_> = requests(&server).await.iter().map(query_of).collect();
-    let range = [("start_date", "2026-11-01"), ("end_date", "2026-11-07")];
+    // One day wider on each side (see the date range tests below).
+    let range = [("start_date", "2026-10-31"), ("end_date", "2026-11-08")];
     assert_eq!(
         queries,
         [
@@ -280,6 +281,187 @@ async fn date_range_without_bounds_sends_no_date_parameters() {
     assert!(query_of(&requests[0]).is_empty());
 }
 
+// --- Date ranges: widened request, filtered by day ---
+
+fn sleep_on(id: &str, day: &str) -> Value {
+    let mut document = sleep_doc(id);
+    document["day"] = json!(day);
+    document
+}
+
+fn list_of(documents: Vec<Value>, next_token: Option<&str>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "data": documents, "next_token": next_token }))
+}
+
+/// Days 10-31 to 11-04, whatever is asked: what a widened request to an
+/// endpoint can return, inclusive (`daily_sleep`) or shifted by one
+/// (`daily_activity`, `sleep`).
+async fn serve_five_days(server: &MockServer) {
+    let documents = (0..5)
+        .map(|i| {
+            let day = date(2026, 10, 31)
+                .checked_add(jiff::Span::new().days(i))
+                .unwrap();
+            sleep_on(&format!("d{i}"), &day.to_string())
+        })
+        .collect();
+    Mock::given(path(SLEEP_PATH))
+        .respond_with(list_of(documents, None))
+        .mount(server)
+        .await;
+}
+
+fn days_of(documents: &[DailySleep]) -> Vec<String> {
+    documents.iter().map(|d| d.day.to_string()).collect()
+}
+
+#[tokio::test]
+async fn collections_yield_exactly_the_days_of_the_range() {
+    let server = MockServer::start().await;
+    serve_five_days(&server).await;
+    let sleep = client(&server).daily_sleep();
+    let (a, b) = (date(2026, 11, 1), date(2026, 11, 2));
+
+    let inclusive = sleep.list(a..=b).all().await.unwrap();
+    let exclusive = sleep.list(a..b).all().await.unwrap();
+    let from = sleep.list(b..).all().await.unwrap();
+    let to = sleep.list(..b).all().await.unwrap();
+    let to_inclusive = sleep.list(..=a).all().await.unwrap();
+
+    assert_eq!(days_of(&inclusive), ["2026-11-01", "2026-11-02"]);
+    assert_eq!(days_of(&exclusive), ["2026-11-01"]);
+    assert_eq!(days_of(&from), ["2026-11-02", "2026-11-03", "2026-11-04"]);
+    assert_eq!(days_of(&to), ["2026-10-31", "2026-11-01"]);
+    assert_eq!(days_of(&to_inclusive), ["2026-10-31", "2026-11-01"]);
+    let queries: Vec<_> = requests(&server).await.iter().map(query_of).collect();
+    assert_eq!(
+        queries,
+        [
+            pairs(&[("start_date", "2026-10-31"), ("end_date", "2026-11-03")]),
+            pairs(&[("start_date", "2026-10-31"), ("end_date", "2026-11-02")]),
+            pairs(&[("start_date", "2026-11-01")]),
+            pairs(&[("end_date", "2026-11-02")]),
+            pairs(&[("end_date", "2026-11-02")]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn filtering_follows_every_page_and_may_yield_empty_ones() {
+    let server = MockServer::start().await;
+    Mock::given(path(SLEEP_PATH))
+        .and(query_param_is_missing("next_token"))
+        .respond_with(list_of(vec![sleep_on("early", "2026-10-31")], Some("t1")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(SLEEP_PATH))
+        .and(query_param("next_token", "t1"))
+        .respond_with(list_of(
+            vec![sleep_on("in", "2026-11-01"), sleep_on("late", "2026-11-02")],
+            None,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let day = date(2026, 11, 1);
+    let mut pages = client(&server).daily_sleep().list(day..=day);
+
+    let first = pages.next_page().await.unwrap().unwrap();
+    assert!(first.items().is_empty());
+    assert_eq!(first.next_token(), Some("t1"));
+    let second = pages.next_page().await.unwrap().unwrap();
+    assert_eq!(days_of(second.items()), ["2026-11-01"]);
+    assert_eq!(second.next_token(), None);
+    assert!(pages.next_page().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn next_skips_pages_emptied_by_the_filter() {
+    let server = MockServer::start().await;
+    Mock::given(path(SLEEP_PATH))
+        .and(query_param_is_missing("next_token"))
+        .respond_with(list_of(vec![sleep_on("early", "2026-10-31")], Some("t1")))
+        .mount(&server)
+        .await;
+    Mock::given(path(SLEEP_PATH))
+        .and(query_param("next_token", "t1"))
+        .respond_with(list_of(vec![sleep_on("in", "2026-11-01")], None))
+        .mount(&server)
+        .await;
+    let day = date(2026, 11, 1);
+    let mut pages = client(&server).daily_sleep().list(day..=day);
+    let item = within_test_timeout(pages.next()).await.unwrap().unwrap();
+    assert_eq!(item.id, "in");
+    assert!(pages.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn collections_filter_on_start_day_where_that_is_the_day() {
+    let server = MockServer::start().await;
+    let tag = |id: &str, day: &str| {
+        json!({
+            "id": id, "tag_type_code": "generic_happy",
+            "start_time": format!("{day}T23:00:00+09:00"), "end_time": null,
+            "start_day": day, "end_day": null, "comment": null, "custom_name": null
+        })
+    };
+    Mock::given(path("/v2/usercollection/enhanced_tag"))
+        .respond_with(list_of(
+            vec![
+                tag("a", "2026-10-31"),
+                tag("b", "2026-11-01"),
+                tag("c", "2026-11-02"),
+            ],
+            None,
+        ))
+        .mount(&server)
+        .await;
+    let day = date(2026, 11, 1);
+    let tags = client(&server)
+        .enhanced_tag()
+        .list(day..=day)
+        .all()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = tags.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["b"]);
+}
+
+#[tokio::test]
+async fn empty_date_ranges_send_no_request() {
+    let server = MockServer::start().await;
+    serve_five_days(&server).await;
+    let sleep = client(&server).daily_sleep();
+    let (a, b) = (date(2026, 11, 1), date(2026, 11, 2));
+    #[allow(clippy::reversed_empty_ranges)]
+    let inverted = b..=a;
+    assert!(sleep.list(a..a).all().await.unwrap().is_empty());
+    assert!(sleep.list(inverted).all().await.unwrap().is_empty());
+    assert!(requests(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn ranges_at_the_edge_of_the_dates_fail_without_a_request() {
+    let server = MockServer::start().await;
+    serve_five_days(&server).await;
+    let sleep = client(&server).daily_sleep();
+    for result in [
+        sleep
+            .list(jiff::civil::Date::MIN..=date(2026, 11, 1))
+            .all()
+            .await,
+        sleep
+            .list(date(2026, 11, 1)..=jiff::civil::Date::MAX)
+            .all()
+            .await,
+    ] {
+        let error = result.unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument { .. }), "{error:?}");
+    }
+    assert!(requests(&server).await.is_empty());
+}
+
 #[tokio::test]
 async fn get_fetches_one_document_by_id() {
     let server = MockServer::start().await;
@@ -369,6 +551,109 @@ async fn series_splits_long_ranges_into_thirty_day_windows() {
                 ("end_datetime", "2027-01-01T00:00:00Z"),
             ]),
         ]
+    );
+}
+
+fn beat(timestamp: &str, bpm: i64) -> Value {
+    json!({"timestamp": timestamp, "bpm": bpm, "source": "rest"})
+}
+
+/// Serves heart rate as production does: every sample in
+/// `[start_datetime, end_datetime]`, both bounds included.
+async fn serve_inclusive_heartrate(server: &MockServer, samples: Vec<Value>) {
+    Mock::given(path(HEARTRATE_PATH))
+        .respond_with(move |request: &Request| {
+            let query = query_of(request);
+            let bound = |name: &str| -> Timestamp {
+                query
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .unwrap()
+                    .1
+                    .parse()
+                    .unwrap()
+            };
+            let (start, end) = (bound("start_datetime"), bound("end_datetime"));
+            let data: Vec<&Value> = samples
+                .iter()
+                .filter(|s| {
+                    let at: Timestamp = s["timestamp"].as_str().unwrap().parse().unwrap();
+                    start <= at && at <= end
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({"data": data, "next_token": null}))
+        })
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_sample_on_a_shared_window_boundary_is_yielded_once() {
+    let server = MockServer::start().await;
+    // 2026-12-01 is where the first 30-day window ends and the second starts.
+    serve_inclusive_heartrate(
+        &server,
+        vec![
+            beat("2026-11-30T23:59:59Z", 1),
+            beat("2026-12-01T00:00:00Z", 2),
+            beat("2026-12-01T00:00:01Z", 3),
+        ],
+    )
+    .await;
+    let start: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
+    let end: Timestamp = "2026-12-10T00:00:00Z".parse().unwrap();
+
+    let samples = within_test_timeout(client(&server).heartrate().list(start..end).all())
+        .await
+        .unwrap();
+
+    let bpm: Vec<i64> = samples.iter().map(|s| s.bpm).collect();
+    assert_eq!(bpm, [1, 2, 3]);
+    // Both windows did return the boundary sample.
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn series_ranges_have_rust_range_semantics() {
+    let server = MockServer::start().await;
+    serve_inclusive_heartrate(
+        &server,
+        vec![
+            beat("2026-10-31T23:59:59Z", 0),
+            beat("2026-11-01T00:00:00Z", 1),
+            beat("2026-11-01T12:00:00Z", 2),
+            beat("2026-11-02T00:00:00Z", 3),
+            beat("2026-11-02T00:00:01Z", 4),
+        ],
+    )
+    .await;
+    let heartrate = client(&server).heartrate();
+    let a: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
+    let b: Timestamp = "2026-11-02T00:00:00Z".parse().unwrap();
+    let bpm = |samples: Vec<ouraring::models::HeartRate>| -> Vec<i64> {
+        samples.iter().map(|s| s.bpm).collect()
+    };
+
+    let half_open = within_test_timeout(heartrate.list(a..b).all())
+        .await
+        .unwrap();
+    assert_eq!(bpm(half_open), [1, 2]);
+    let closed = within_test_timeout(heartrate.list(a..=b).all())
+        .await
+        .unwrap();
+    assert_eq!(bpm(closed), [1, 2, 3]);
+    let instant = within_test_timeout(heartrate.list(b..=b).all())
+        .await
+        .unwrap();
+    assert_eq!(bpm(instant), [3]);
+    // The included end is asked for a second later, in case Oura left it out.
+    let queries: Vec<_> = requests(&server).await.iter().map(query_of).collect();
+    assert_eq!(
+        queries[1],
+        pairs(&[
+            ("start_datetime", "2026-11-01T00:00:00Z"),
+            ("end_datetime", "2026-11-02T00:00:01Z"),
+        ])
     );
 }
 
@@ -514,6 +799,57 @@ async fn unauthorized_twice_gives_up_without_a_third_request() {
     let err = client.daily_sleep().get("doc-1").await.unwrap_err();
 
     assert!(matches!(err, Error::Unauthorized { .. }), "{err:?}");
+    assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
+/// Oura answers a token without the needed scope with 401; renewing it
+/// would spend a single-use refresh token for a token with the same scopes.
+#[tokio::test]
+async fn a_missing_scope_is_neither_renewed_nor_retried() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v2/usercollection/daily_resilience"))
+        .respond_with(status_with_detail(
+            401,
+            "Token is not authorized access stress scope.",
+        ))
+        .mount(&server)
+        .await;
+    let (client, renewals) = renewing_client(&server);
+
+    let err = client.daily_resilience().list(..).all().await.unwrap_err();
+
+    assert!(
+        matches!(&err, Error::InsufficientScope { scope: Some(ouraring::oauth::Scope::Stress), detail, .. }
+            if detail == "Token is not authorized access stress scope."),
+        "{err:?}"
+    );
+    assert_eq!(err.status(), Some(401));
+    assert_eq!(renewals.load(Ordering::SeqCst), 0);
+    assert_eq!(requests(&server).await.len(), 1);
+}
+
+/// The missing-scope prefix alone is not a scope error: Oura's message for
+/// an expired or revoked token is unknown, and treating it as one would stop
+/// the token from ever being refreshed.
+#[tokio::test]
+async fn token_is_not_authorized_without_a_scope_is_renewed_and_retried() {
+    let server = MockServer::start().await;
+    Mock::given(path(SLEEP_PATH))
+        .and(wiremock::matchers::header("authorization", "Bearer old"))
+        .respond_with(status_with_detail(401, "Token is not authorized."))
+        .mount(&server)
+        .await;
+    Mock::given(path(SLEEP_PATH))
+        .and(wiremock::matchers::header("authorization", "Bearer new"))
+        .respond_with(sleep_page(&["a"], None))
+        .mount(&server)
+        .await;
+    let (client, renewals) = renewing_client(&server);
+
+    let days = client.daily_sleep().list(..).all().await.unwrap();
+
+    assert_eq!(days.len(), 1);
     assert_eq!(renewals.load(Ordering::SeqCst), 1);
     assert_eq!(requests(&server).await.len(), 2);
 }

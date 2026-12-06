@@ -1,6 +1,8 @@
 //! Turns `list`, `get` and `raw` arguments into the requests to send. Pure:
 //! "today" and the time zone are passed in.
 
+use std::ops::RangeBounds as _;
+
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
@@ -56,11 +58,80 @@ pub fn usercollection_path(name: &str, sandbox: bool) -> String {
 /// What `list` sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListPlan {
-    /// List `path` once per query, in order, following `next_token`; print
-    /// each element of `data`.
-    Pages { path: String, queries: Vec<Query> },
+    /// List `path` once per request, in order, following `next_token`; print
+    /// each element of `data` that the request keeps.
+    Pages {
+        path: String,
+        requests: Vec<Request>,
+    },
     /// Get the single object at `path` and print it.
     Single { path: String },
+}
+
+/// One listing of a [`ListPlan::Pages`]: its query, and which of the
+/// returned elements belong to the output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub query: Query,
+    pub keep: Keep,
+}
+
+impl Request {
+    fn all(query: Query) -> Self {
+        Self {
+            query,
+            keep: Keep::All,
+        }
+    }
+}
+
+/// Which listed elements are printed. Oura's bounds do not select exactly
+/// the asked days on every endpoint, so a request asks for more and this
+/// drops the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    All,
+    /// Documents whose `field` is a day in `since..=until`. A document
+    /// without the field, or with something that is not a date in it, is
+    /// kept: it cannot be placed, and dropping it would hide data.
+    Days {
+        field: &'static str,
+        since: Date,
+        until: Date,
+    },
+    /// Samples whose `timestamp` is in this window. Oura includes both
+    /// bounds of a request, so the sample on the instant two windows share
+    /// comes back twice; keeping each window's own part prints it once. A
+    /// sample without a parseable `timestamp` is kept.
+    Window(DateTimeRange),
+}
+
+impl Keep {
+    pub fn keeps(&self, item: &serde_json::Value) -> bool {
+        match *self {
+            Self::All => true,
+            Self::Days {
+                field,
+                since,
+                until,
+            } => match item
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|day| day.parse::<Date>().ok())
+            {
+                Some(day) => (since..=until).contains(&day),
+                None => true,
+            },
+            Self::Window(window) => match item
+                .get("timestamp")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|at| at.parse::<Timestamp>().ok())
+            {
+                Some(at) => window.contains(&at),
+                None => true,
+            },
+        }
+    }
 }
 
 /// The day range of a list: `--since` / `--until`, both inclusive.
@@ -97,7 +168,10 @@ impl Days {
 
 /// Plans `list <endpoint> [--since] [--until]`.
 ///
-/// - Collection: `start_date` / `end_date` are the days, verbatim.
+/// - Collection: `start_date` / `end_date` are one day wider than
+///   `since..=until`, and the documents whose day field
+///   ([`EndpointInfo::day_field`]) is outside it are dropped, since Oura's
+///   bounds do not mean the same on every endpoint (see `ouraring::DateRange`).
 /// - Series: the days are turned into `[start of since, start of the day
 ///   after until)` in `tz`, split into Oura's 30-day windows.
 /// - Listing: no range; `--since` / `--until` are refused.
@@ -114,12 +188,26 @@ pub fn plan_list(
     match endpoint.kind {
         EndpointKind::Collection => {
             let (since, until) = days.resolve(today)?;
+            let start = since
+                .yesterday()
+                .map_err(|e| CliError::usage(format!("--since {since} is too early ({e})")))?;
+            let end = until
+                .tomorrow()
+                .map_err(|e| CliError::usage(format!("--until {until} is too late ({e})")))?;
+            let keep = endpoint.day_field.map_or(Keep::All, |field| Keep::Days {
+                field,
+                since,
+                until,
+            });
             Ok(ListPlan::Pages {
                 path,
-                queries: vec![vec![
-                    ("start_date".to_owned(), since.to_string()),
-                    ("end_date".to_owned(), until.to_string()),
-                ]],
+                requests: vec![Request {
+                    query: vec![
+                        ("start_date".to_owned(), start.to_string()),
+                        ("end_date".to_owned(), end.to_string()),
+                    ],
+                    keep,
+                }],
             })
         }
         EndpointKind::Series => {
@@ -131,16 +219,17 @@ pub fn plan_list(
                     .map_err(|e| CliError::usage(format!("--until {until} is too late ({e})")))?,
                 tz,
             )?;
-            let queries = DateTimeRange::new(start, end)
+            let requests = DateTimeRange::new(start, end)
                 .windows()
-                .map(|window| {
-                    vec![
+                .map(|window| Request {
+                    query: vec![
                         ("start_datetime".to_owned(), window.start().to_string()),
                         ("end_datetime".to_owned(), window.end().to_string()),
-                    ]
+                    ],
+                    keep: Keep::Window(window),
                 })
                 .collect();
-            Ok(ListPlan::Pages { path, queries })
+            Ok(ListPlan::Pages { path, requests })
         }
         EndpointKind::Listing => {
             if !days.is_empty() {
@@ -151,7 +240,7 @@ pub fn plan_list(
             }
             Ok(ListPlan::Pages {
                 path,
-                queries: vec![Vec::new()],
+                requests: vec![Request::all(Vec::new())],
             })
         }
         EndpointKind::Single => {
@@ -247,6 +336,7 @@ mod tests {
     use super::*;
     use jiff::civil::date;
     use jiff::tz::Offset;
+    use serde_json::json;
 
     const TODAY: Date = date(2026, 12, 5);
 
@@ -300,23 +390,77 @@ mod tests {
         }
     }
 
+    /// The request of a collection list: one day wider than `since..=until`,
+    /// keeping the documents whose `field` is in it.
+    fn days_request(field: &'static str, since: Date, until: Date) -> Request {
+        Request {
+            query: q(&[
+                ("start_date", &since.yesterday().unwrap().to_string()),
+                ("end_date", &until.tomorrow().unwrap().to_string()),
+            ]),
+            keep: Keep::Days {
+                field,
+                since,
+                until,
+            },
+        }
+    }
+
     #[test]
-    fn collection_list_sends_the_days_verbatim() {
+    fn collection_list_asks_for_a_day_more_on_each_side() {
         let plan = list(
             "daily_sleep",
             days(Some(date(2026, 11, 1)), Some(date(2026, 11, 4))),
             false,
         );
+        let ListPlan::Pages { path, requests } = plan.unwrap() else {
+            panic!("not pages");
+        };
+        assert_eq!(path, "/v2/usercollection/daily_sleep");
         assert_eq!(
-            plan.unwrap(),
-            ListPlan::Pages {
-                path: "/v2/usercollection/daily_sleep".into(),
-                queries: vec![q(&[
-                    ("start_date", "2026-11-01"),
-                    ("end_date", "2026-11-04")
-                ])],
+            requests,
+            [Request {
+                query: q(&[("start_date", "2026-10-31"), ("end_date", "2026-11-05")]),
+                keep: Keep::Days {
+                    field: "day",
+                    since: date(2026, 11, 1),
+                    until: date(2026, 11, 4),
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn collection_lists_keep_the_days_asked_for_by_the_day_field() {
+        let plan = list(
+            "enhanced_tag",
+            days(Some(date(2026, 11, 1)), Some(date(2026, 11, 2))),
+            false,
+        )
+        .unwrap();
+        let ListPlan::Pages { requests, .. } = plan else {
+            panic!("not pages");
+        };
+        let keep = requests[0].keep;
+        assert_eq!(
+            keep,
+            Keep::Days {
+                field: "start_day",
+                since: date(2026, 11, 1),
+                until: date(2026, 11, 2)
             }
         );
+        assert!(!keep.keeps(&json!({"start_day": "2026-10-31"})));
+        assert!(keep.keeps(&json!({"start_day": "2026-11-01"})));
+        assert!(keep.keeps(&json!({"start_day": "2026-11-02"})));
+        assert!(!keep.keeps(&json!({"start_day": "2026-11-03"})));
+        // `day` is not this endpoint's day field.
+        assert!(keep.keeps(&json!({"day": "2026-10-31"})));
+        // Documents that cannot be placed are kept.
+        assert!(keep.keeps(&json!({"start_day": null})));
+        assert!(keep.keeps(&json!({"start_day": "soon"})));
+        assert!(keep.keeps(&json!({"start_day": 20261031})));
+        assert!(Keep::All.keeps(&json!({"day": "1999-01-01"})));
     }
 
     #[test]
@@ -326,10 +470,7 @@ mod tests {
             plan,
             ListPlan::Pages {
                 path: "/v2/sandbox/usercollection/vO2_max".into(),
-                queries: vec![q(&[
-                    ("start_date", "2026-11-28"),
-                    ("end_date", "2026-12-05")
-                ])],
+                requests: vec![days_request("day", date(2026, 11, 28), TODAY)],
             }
         );
         // Only --until: the week before it.
@@ -338,10 +479,7 @@ mod tests {
             plan,
             ListPlan::Pages {
                 path: "/v2/usercollection/tag".into(),
-                queries: vec![q(&[
-                    ("start_date", "2025-12-27"),
-                    ("end_date", "2026-01-03")
-                ])],
+                requests: vec![days_request("day", date(2025, 12, 27), date(2026, 1, 3))],
             }
         );
         // Only --since: until today.
@@ -350,11 +488,20 @@ mod tests {
             plan,
             ListPlan::Pages {
                 path: "/v2/usercollection/tag".into(),
-                queries: vec![q(&[
-                    ("start_date", "2026-12-01"),
-                    ("end_date", "2026-12-05")
-                ])],
+                requests: vec![days_request("day", date(2026, 12, 1), TODAY)],
             }
+        );
+    }
+
+    #[test]
+    fn collection_days_at_the_edge_of_the_calendar_are_refused() {
+        assert_usage(
+            list("tag", days(Some(Date::MIN), Some(date(2026, 1, 1))), false),
+            "too early",
+        );
+        assert_usage(
+            list("tag", days(Some(date(2026, 1, 1)), Some(Date::MAX)), false),
+            "too late",
         );
     }
 
@@ -398,12 +545,22 @@ mod tests {
             plan,
             ListPlan::Pages {
                 path: "/v2/usercollection/heartrate".into(),
-                queries: vec![q(&[
-                    ("start_datetime", "2026-10-31T15:00:00Z"),
-                    ("end_datetime", "2026-11-04T15:00:00Z"),
-                ])],
+                requests: vec![window_request(
+                    "2026-10-31T15:00:00Z",
+                    "2026-11-04T15:00:00Z"
+                )],
             }
         );
+    }
+
+    fn window_request(start: &str, end: &str) -> Request {
+        Request {
+            query: q(&[("start_datetime", start), ("end_datetime", end)]),
+            keep: Keep::Window(DateTimeRange::new(
+                start.parse().unwrap(),
+                end.parse().unwrap(),
+            )),
+        }
     }
 
     #[test]
@@ -418,18 +575,26 @@ mod tests {
             plan,
             ListPlan::Pages {
                 path: "/v2/sandbox/usercollection/ring_battery_level".into(),
-                queries: vec![
-                    q(&[
-                        ("start_datetime", "2026-01-01T00:00:00Z"),
-                        ("end_datetime", "2026-01-31T00:00:00Z"),
-                    ]),
-                    q(&[
-                        ("start_datetime", "2026-01-31T00:00:00Z"),
-                        ("end_datetime", "2026-03-02T00:00:00Z"),
-                    ]),
+                requests: vec![
+                    window_request("2026-01-01T00:00:00Z", "2026-01-31T00:00:00Z"),
+                    window_request("2026-01-31T00:00:00Z", "2026-03-02T00:00:00Z"),
                 ],
             }
         );
+    }
+
+    #[test]
+    fn a_window_keeps_its_own_samples_only() {
+        let keep = window_request("2026-01-01T00:00:00Z", "2026-01-31T00:00:00Z").keep;
+        assert!(keep.keeps(&json!({"timestamp": "2026-01-01T00:00:00Z"})));
+        assert!(keep.keeps(&json!({"timestamp": "2026-01-30T23:59:59+00:00"})));
+        // The next window's first instant, which Oura returns here too.
+        assert!(!keep.keeps(&json!({"timestamp": "2026-01-31T00:00:00Z"})));
+        assert!(!keep.keeps(&json!({"timestamp": "2026-01-31T09:00:00+09:00"})));
+        assert!(!keep.keeps(&json!({"timestamp": "2025-12-31T23:59:59Z"})));
+        // Samples that cannot be placed are kept.
+        assert!(keep.keeps(&json!({"timestamp": null})));
+        assert!(keep.keeps(&json!({"bpm": 60})));
     }
 
     #[test]
@@ -438,7 +603,7 @@ mod tests {
             list("ring_configuration", Days::default(), false).unwrap(),
             ListPlan::Pages {
                 path: "/v2/usercollection/ring_configuration".into(),
-                queries: vec![Vec::new()],
+                requests: vec![Request::all(Vec::new())],
             }
         );
         assert_usage(

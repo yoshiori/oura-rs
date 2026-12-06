@@ -25,24 +25,39 @@ pub struct LoginOptions {
     pub timeout: Duration,
 }
 
-/// The scopes to request: every known scope unless some are named.
-pub fn parse_scopes(names: &[String]) -> Result<Vec<Scope>, CliError> {
+/// The scopes to request: [`Scope::ALL`] unless some are named.
+///
+/// A name this version does not know is requested as it is, with a warning
+/// on `stderr`: Oura adds scopes without updating its spec, and a new one
+/// must not need a release of this CLI. Oura's consent page is what refuses
+/// a name that is not a scope.
+pub fn parse_scopes(names: &[String], stderr: &mut dyn Write) -> Result<Vec<Scope>, CliError> {
     if names.is_empty() {
         return Ok(Scope::ALL.to_vec());
     }
-    names
-        .iter()
-        .map(|name| match Scope::from(name.trim()) {
-            Scope::Unknown(_) => {
-                let known: Vec<&str> = Scope::ALL.iter().map(Scope::as_str).collect();
-                Err(CliError::usage(format!(
-                    "unknown scope {name:?}; known scopes: {}",
-                    known.join(", ")
-                )))
-            }
-            scope => Ok(scope),
-        })
-        .collect()
+    let mut scopes = Vec::with_capacity(names.len());
+    for name in names {
+        let name = name.trim();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err(CliError::usage(format!(
+                "invalid scope {name:?}; separate scopes with commas, such as \
+                 --scopes daily,heartrate"
+            )));
+        }
+        let scope = Scope::from(name);
+        if matches!(scope, Scope::Unknown(_)) {
+            let known: Vec<&str> = Scope::ALL.iter().map(Scope::as_str).collect();
+            let _ = writeln!(
+                stderr,
+                "ouraring: warning: requesting scope {name:?}, which this version does not \
+                 know (known scopes: {}); Oura's consent page will refuse it if it is not a \
+                 scope",
+                known.join(", ")
+            );
+        }
+        scopes.push(scope);
+    }
+    Ok(scopes)
 }
 
 pub async fn login(
@@ -52,7 +67,7 @@ pub async fn login(
     input: &mut dyn BufRead,
     stderr: &mut dyn Write,
 ) -> Result<(), CliError> {
-    let scopes = parse_scopes(&options.scopes)?;
+    let scopes = parse_scopes(&options.scopes, stderr)?;
     let app = connect::app(config, env)?;
     let store = FileTokenStore::new(config.token_file());
     if options.manual {
@@ -219,19 +234,59 @@ fn delete_token_files(path: &Path) -> Result<(), CliError> {
 mod tests {
     use super::*;
 
+    fn parse(names: &[&str]) -> (Result<Vec<Scope>, CliError>, String) {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let mut stderr = Vec::new();
+        let result = parse_scopes(&names, &mut stderr);
+        (result, String::from_utf8(stderr).unwrap())
+    }
+
     #[test]
     fn scopes_default_to_all_and_can_be_narrowed() {
-        assert_eq!(parse_scopes(&[]).unwrap(), Scope::ALL);
+        let (scopes, warnings) = parse(&[]);
+        assert_eq!(scopes.unwrap(), Scope::ALL);
+        let (scopes, warnings_2) = parse(&["daily", " heartrate", "stress", "ring_configuration"]);
         assert_eq!(
-            parse_scopes(&["daily".into(), " heartrate".into()]).unwrap(),
-            [Scope::Daily, Scope::Heartrate]
+            scopes.unwrap(),
+            [
+                Scope::Daily,
+                Scope::Heartrate,
+                Scope::Stress,
+                Scope::RingConfiguration
+            ]
         );
-        let err = parse_scopes(&["daily".into(), "dialy".into()]).unwrap_err();
-        assert_eq!(err.exit_code(), 2);
+        assert_eq!(warnings + &warnings_2, "");
+    }
+
+    #[test]
+    fn unknown_scopes_are_requested_with_a_warning() {
+        let (scopes, warnings) = parse(&["daily", "sleep_debt"]);
+        let scopes = scopes.unwrap();
+        assert_eq!(scopes[0], Scope::Daily);
+        assert_eq!(scopes[1].as_str(), "sleep_debt");
+        assert!(matches!(scopes[1], Scope::Unknown(_)));
         assert!(
-            err.to_string().contains("known scopes: email, personal"),
-            "{err}"
+            warnings.starts_with("ouraring: warning: requesting scope \"sleep_debt\""),
+            "{warnings}"
         );
+        assert!(
+            warnings.contains("known scopes: email, personal"),
+            "{warnings}"
+        );
+        assert_eq!(warnings.lines().count(), 1, "{warnings}");
+    }
+
+    #[test]
+    fn empty_scope_names_are_refused() {
+        for names in [&["daily", ""][..], &[" "], &["da ily"]] {
+            let (result, _) = parse(names);
+            let err = result.unwrap_err();
+            assert_eq!(err.exit_code(), 2);
+            assert!(
+                err.to_string().contains("separate scopes with commas"),
+                "{err}"
+            );
+        }
     }
 
     #[test]

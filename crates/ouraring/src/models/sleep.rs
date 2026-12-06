@@ -164,4 +164,4 @@ string_enum! {
 }
 
 impl_extra!(Sleep, SleepReadiness);
-document!(Sleep, "sleep");
+document!(Sleep, "sleep", day);

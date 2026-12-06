@@ -20,6 +20,12 @@ type Query = Vec<(String, String)>;
 /// `next` has buffered the rest of a page, `next_page` first returns those
 /// buffered items as a page of their own, without an HTTP request.
 ///
+/// A [`Collection`](crate::Collection) or [`Series`](crate::Series) list
+/// drops what Oura returns outside the requested range (see
+/// [`Collection::list`](crate::Collection::list)) from each response, so a
+/// page can be empty although Oura sent documents, and more pages may still
+/// follow. [`Raw::list`](crate::Raw::list) yields everything Oura sends.
+///
 /// After an HTTP or decoding error, calling again retries the same request.
 /// If Oura answers with the same `next_token` that was just sent, the pager
 /// returns [`Error::InvalidResponse`] instead of requesting that page forever,
@@ -46,7 +52,15 @@ pub struct Pages<T> {
     /// An error detected before any request (such as an invalid path),
     /// returned by the first call.
     pending_error: Option<Error>,
+    /// How many windows have been started; the current one is the last.
+    started: usize,
+    /// Which received items belong to the list, given the index of the
+    /// window they came from; the others are dropped before they are
+    /// buffered or returned.
+    keep: Option<Keep<T>>,
 }
+
+type Keep<T> = Box<dyn Fn(&T, usize) -> bool + Send + Sync>;
 
 /// One response of a paginated list.
 #[derive(Debug, Clone)]
@@ -56,7 +70,8 @@ pub struct Page<T> {
 }
 
 impl<T> Page<T> {
-    /// The items in this page. May be empty even if more pages follow.
+    /// The items in this page. May be empty even if more pages follow, also
+    /// when every item of the response was outside the requested range.
     pub fn items(&self) -> &[T] {
         &self.items
     }
@@ -67,7 +82,7 @@ impl<T> Page<T> {
     }
 
     /// The `next_token` Oura returned with this page, if another page of the
-    /// same window follows.
+    /// same window follows. Filtering never changes it.
     pub fn next_token(&self) -> Option<&str> {
         self.next_token.as_deref()
     }
@@ -89,7 +104,24 @@ impl<T> Pages<T> {
             next_token: None,
             buffer: VecDeque::new(),
             pending_error: None,
+            started: 0,
+            keep: None,
         }
+    }
+
+    /// Yields only the items for which `keep` is true.
+    pub(crate) fn filtered(self, keep: impl Fn(&T) -> bool + Send + Sync + 'static) -> Self {
+        self.filtered_by_window(move |item, _| keep(item))
+    }
+
+    /// Yields only the items for which `keep(item, window)` is true, where
+    /// `window` is the index of the query the item's response answered.
+    pub(crate) fn filtered_by_window(
+        mut self,
+        keep: impl Fn(&T, usize) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.keep = Some(Box::new(keep));
+        self
     }
 
     fn finish(&mut self) {
@@ -137,6 +169,7 @@ impl<T: DeserializeOwned> Pages<T> {
             None => match self.windows.pop_front() {
                 Some(query) => {
                     self.current = Some(query.clone());
+                    self.started += 1;
                     query
                 }
                 None => return Ok(None),
@@ -160,8 +193,13 @@ impl<T: DeserializeOwned> Pages<T> {
         if self.next_token.is_none() {
             self.current = None;
         }
+        let mut items = response.data;
+        if let Some(keep) = &self.keep {
+            let window = self.started - 1;
+            items.retain(|item| keep(item, window));
+        }
         Ok(Some(Page {
-            items: response.data,
+            items,
             next_token: self.next_token.clone(),
         }))
     }

@@ -6,7 +6,7 @@ mod common;
 mod typed_calls;
 
 use jiff::Timestamp;
-use jiff::civil::date;
+use jiff::civil::{Date, date};
 use ouraring::{Client, ENDPOINTS, Error};
 
 use typed_calls::call_typed_method;
@@ -19,8 +19,12 @@ async fn every_endpoint_lists_and_decodes() {
     let client = Client::sandbox();
     let mut failures = Vec::new();
     for endpoint in ENDPOINTS {
-        let result = call_typed_method(&client, endpoint.name).await;
+        let days = date(2026, 11, 1)..=date(2026, 11, 4);
+        let result = call_typed_method(&client, endpoint.name, days.into()).await;
         match (endpoint.name, result) {
+            // The sandbox dates every document of these two 2021-01-01,
+            // whatever days are asked for, so none is in the range.
+            ("daily_cardiovascular_age" | "vO2_max", Ok(0)) => {}
             ("personal_info", Err(Error::InvalidArgument { .. })) => {}
             ("personal_info", other) => {
                 failures.push(format!(
@@ -48,6 +52,34 @@ async fn daily_sleep_list() {
     for day in &days {
         assert!(day.extra().is_empty(), "{:?}", day.extra());
     }
+}
+
+/// The sandbox excludes the `end_date` day (production does not, or is
+/// shifted by a day), so only the widened request and the filter on `day`
+/// give exactly the days asked for, with either kind of range.
+#[tokio::test]
+#[ignore = "network: Oura sandbox"]
+async fn collections_return_exactly_the_days_of_the_range() {
+    let client = Client::sandbox();
+    let first = date(2026, 11, 1);
+    let last = date(2026, 11, 3);
+    let expected: Vec<Date> = vec![first, date(2026, 11, 2), last];
+    let sorted = |mut days: Vec<Date>| {
+        days.sort();
+        days.dedup();
+        days
+    };
+    let inclusive = client.daily_sleep().list(first..=last).all().await.unwrap();
+    assert_eq!(sorted(inclusive.iter().map(|d| d.day).collect()), expected);
+    let exclusive = client
+        .daily_activity()
+        .list(first..last.tomorrow().unwrap())
+        .all()
+        .await
+        .unwrap();
+    assert_eq!(sorted(exclusive.iter().map(|d| d.day).collect()), expected);
+    let sleep = client.sleep().list(first..=last).all().await.unwrap();
+    assert_eq!(sorted(sleep.iter().map(|d| d.day).collect()), expected);
 }
 
 // As of 2026-12-05 the sandbox answers HTTP 500 for every document ID, so

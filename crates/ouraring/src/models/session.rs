@@ -67,4 +67,4 @@ string_enum! {
 }
 
 impl_extra!(Session);
-document!(Session, "session");
+document!(Session, "session", day);

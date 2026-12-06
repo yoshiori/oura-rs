@@ -26,7 +26,7 @@ Exit status:
 
 const LIST_AFTER_HELP: &str = "\
 Endpoints:
-  Daily collections, listed by day (start_date / end_date):
+  Daily collections, listed by day (the documents of --since to --until):
     daily_activity, daily_cardiovascular_age, daily_readiness, daily_resilience,
     daily_sleep, daily_spo2, daily_stress, enhanced_tag, rest_mode_period,
     session, sleep, sleep_time, tag, vO2_max (or vo2_max), workout
@@ -64,9 +64,11 @@ pub enum Command {
     /// Opens Oura's authorization page and waits on 127.0.0.1 for the
     /// browser to come back to the redirect URI, which must therefore be an
     /// http://localhost or http://127.0.0.1 URI registered for the
-    /// application. With --manual, paste the address of the page the browser
-    /// was redirected to instead (for containers and remote shells; that page
-    /// may fail to load, only its address matters).
+    /// application. That port (8765 with the default redirect URI) must be
+    /// free on this machine. With --manual, paste the address of the page the
+    /// browser was redirected to instead (for containers, remote shells, or
+    /// when the port is taken; that page may fail to load, only its address
+    /// matters).
     Login {
         /// Paste the redirect instead of receiving it on a local port
         #[arg(long)]
@@ -77,8 +79,11 @@ pub enum Command {
         #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..), conflicts_with = "manual")]
         port: Option<u16>,
 
-        /// Request only these scopes, comma-separated [default: all of email,
-        /// personal, daily, heartrate, workout, tag, session, spo2]
+        /// Request only these scopes, comma-separated [default: email,
+        /// personal, daily, heartrate, workout, tag, session, spo2,
+        /// heart_health, stress, ring_configuration]. A name this version
+        /// does not know is requested
+        /// as it is, with a warning
         #[arg(long, value_name = "SCOPES", value_delimiter = ',')]
         scopes: Vec<String>,
 
@@ -392,5 +397,26 @@ mod tests {
         assert_eq!(timeout, 300);
         assert!(Cli::try_parse_from(["ouraring", "login", "--manual", "--port", "1"]).is_err());
         assert!(Cli::try_parse_from(["ouraring", "login", "--port", "0"]).is_err());
+    }
+
+    #[test]
+    fn login_help_names_every_default_scope() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("login")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let default = help
+            .split("[default: ")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .unwrap_or_else(|| panic!("no default scopes in {help}"));
+        let listed: Vec<&str> = default.split(',').map(str::trim).collect();
+        let all: Vec<&str> = ouraring::oauth::Scope::ALL
+            .iter()
+            .map(ouraring::oauth::Scope::as_str)
+            .collect();
+        assert_eq!(listed, all, "{help}");
     }
 }

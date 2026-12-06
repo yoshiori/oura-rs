@@ -92,10 +92,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::sandbox();
     // For real data: Client::builder().access_token(token).user_agent("my-app/1.0").build()?
 
-    // Sent as start_date / end_date unchanged. Oura's sandbox excludes the
-    // end_date day (production is unverified), so this ends a day late to
-    // cover 1 to 7 November either way.
-    let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 8));
+    // The documents of 1 to 7 November, both included.
+    let mut days = client.daily_sleep().list(date(2026, 11, 1)..=date(2026, 11, 7));
     while let Some(day) = days.next().await? {
         println!("{} {:?}", day.day, day.score);
     }

@@ -96,6 +96,19 @@ mod tests {
         }
     }
 
+    /// Oura's real redirect also carries `iss` (RFC 9207), which is ignored
+    /// (observed 2026-12-06).
+    #[test]
+    fn the_issuer_parameter_oura_adds_is_ignored() {
+        let code = parse_redirect(
+            "http://localhost:8765/callback?code=abc&state=expected-state\
+             &iss=https%3A%2F%2Fmoi.ouraring.com%2Foauth%2Fv2%2Fext%2Foauth-anonymous",
+            STATE,
+        )
+        .unwrap();
+        assert_eq!(code, "abc");
+    }
+
     #[test]
     fn values_are_percent_decoded() {
         let code = parse_redirect("code=a%2Fb%2Bc+d&state=expected%2Dstate", STATE).unwrap();

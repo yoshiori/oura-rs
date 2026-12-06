@@ -8,6 +8,7 @@ use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::oauth::Scope;
 use crate::{Client, CredentialKind, DecodeReason, Error, Result, ValidationIssue};
 
 /// Error bodies are kept only up to this size: enough for any API message,
@@ -50,17 +51,20 @@ impl Client {
                 return Ok(response);
             }
             if status == StatusCode::UNAUTHORIZED && !renewed {
+                let body = response.bytes().await.map_err(Error::transport)?;
+                let error = error_from_body(401, &body, CredentialKind::AccessToken);
+                // A renewed token carries the same scopes, so renewing would
+                // only spend a single-use refresh token.
+                if matches!(error, Error::InsufficientScope { .. }) {
+                    return Err(error);
+                }
                 renewed = true;
                 match inner.tokens.renew(&token).await? {
                     Some(new_token) if new_token != token => {
                         token = new_token;
                         continue;
                     }
-                    _ => {
-                        return Err(
-                            error_from_response(response, CredentialKind::AccessToken).await
-                        );
-                    }
+                    _ => return Err(error),
                 }
             }
             if status == StatusCode::TOO_MANY_REQUESTS {
@@ -181,10 +185,18 @@ fn error_from_body(status: u16, body: &[u8], credentials: CredentialKind) -> Err
     };
     match status {
         400 => Error::BadRequest { detail: detail() },
-        401 => Error::Unauthorized {
-            detail: detail(),
-            credentials,
-        },
+        401 => {
+            let detail = detail();
+            match (credentials, missing_scope(&detail)) {
+                (CredentialKind::AccessToken, Some(scope)) => {
+                    Error::InsufficientScope { scope, detail }
+                }
+                _ => Error::Unauthorized {
+                    detail,
+                    credentials,
+                },
+            }
+        }
         403 => Error::Forbidden {
             detail: detail(),
             credentials,
@@ -195,6 +207,63 @@ fn error_from_body(status: u16, body: &[u8], credentials: CredentialKind) -> Err
             body: truncated(body),
         },
     }
+}
+
+/// How Oura starts the `detail` of a 401 for a token without the scope the
+/// data needs: "Token is not authorized access stress scope." (sic, observed
+/// 2026-12-06).
+const MISSING_SCOPE_PREFIX: &str = "token is not authorized";
+/// Words that can stand before "scope" without being its name.
+const NOT_A_SCOPE_NAME: &[&str] = &[
+    "a",
+    "access",
+    "an",
+    "authorized",
+    "necessary",
+    "required",
+    "that",
+    "the",
+    "this",
+    "to",
+];
+const MAX_SCOPE_NAME_CHARS: usize = 64;
+
+/// Reads a missing-scope 401's `detail`: `None` if it is not one,
+/// `Some(None)` if it is but the scope's name cannot be read from it.
+///
+/// Matched loosely, since the message is not documented and has a grammar
+/// slip that may be fixed: the prefix, ignoring case, and a "scope" word;
+/// the name is the word before the last "scope".
+///
+/// Both are required. Scope errors are never renewed, and what Oura says for
+/// an expired or revoked token is not known: if it began with the same
+/// words, treating it as a scope error would stop the token from ever being
+/// refreshed. A missed scope error only costs one needless refresh.
+fn missing_scope(detail: &str) -> Option<Option<Scope>> {
+    let detail = detail.trim();
+    let prefix = detail.get(..MISSING_SCOPE_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(MISSING_SCOPE_PREFIX) {
+        return None;
+    }
+    let words: Vec<&str> = detail.split_whitespace().collect();
+    let is_scope_word = |word: &&str| {
+        word.trim_end_matches(|c: char| c.is_ascii_punctuation())
+            .eq_ignore_ascii_case("scope")
+    };
+    let scope_word = words.iter().rposition(is_scope_word)?;
+    let name = scope_word
+        .checked_sub(1)
+        .map(|at| words[at].trim_matches(|c: char| matches!(c, '"' | '\'' | '`')))
+        .filter(|name| {
+            (1..=MAX_SCOPE_NAME_CHARS).contains(&name.len())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                && !NOT_A_SCOPE_NAME
+                    .iter()
+                    .any(|word| name.eq_ignore_ascii_case(word))
+        });
+    Some(name.map(Scope::from))
 }
 
 fn validation_issue(raw: RawValidationIssue) -> ValidationIssue {
@@ -247,6 +316,66 @@ mod tests {
             from_body(500, body),
             Error::Api { status: 500, .. }
         ));
+    }
+
+    #[test]
+    fn missing_scope_details_are_read_loosely() {
+        let cases = [
+            (
+                "Token is not authorized access stress scope.",
+                Some(Some("stress")),
+            ),
+            (
+                "Token is not authorized access ring_configuration scope.",
+                Some(Some("ring_configuration")),
+            ),
+            // The grammar fixed, other case, quotes, trailing space.
+            (
+                "token is NOT authorized to access the 'heartrate' Scope. ",
+                Some(Some("heartrate")),
+            ),
+            (
+                "Token is not authorized access new_thing scope",
+                Some(Some("new_thing")),
+            ),
+            // A scope error whose name cannot be read.
+            ("Token is not authorized to access this scope.", Some(None)),
+            ("Token is not authorized access st ress! scope", Some(None)),
+            ("Token is not authorized scope", Some(None)),
+            // Not a scope error: without a "scope" word it may be an expired
+            // or revoked token, which must still be renewed.
+            ("Token is not authorized.", None),
+            ("Token is not authorized: expired", None),
+            ("Token is not authorized access stress scopes", None),
+            ("Token expired", None),
+            ("Invalid token: not authorized access stress scope", None),
+            ("", None),
+            ("Tok", None),
+        ];
+        for (detail, expected) in cases {
+            let found = missing_scope(detail);
+            let found = found.as_ref().map(|s| s.as_ref().map(Scope::as_str));
+            assert_eq!(found, expected, "{detail:?}");
+        }
+        assert_eq!(
+            missing_scope("Token is not authorized access stress scope."),
+            Some(Some(Scope::Stress))
+        );
+    }
+
+    #[test]
+    fn a_missing_scope_401_is_insufficient_scope_for_access_tokens_only() {
+        let body = br#"{"detail":"Token is not authorized access stress scope."}"#;
+        assert!(matches!(
+            from_body(401, body),
+            Error::InsufficientScope { scope: Some(Scope::Stress), detail }
+                if detail == "Token is not authorized access stress scope."
+        ));
+        assert!(matches!(
+            error_from_body(401, body, CredentialKind::ClientCredentials),
+            Error::Unauthorized { .. }
+        ));
+        assert!(matches!(from_body(403, body), Error::Forbidden { .. }));
     }
 
     #[test]

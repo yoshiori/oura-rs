@@ -6,7 +6,7 @@ mod typed_calls;
 
 use std::path::PathBuf;
 
-use ouraring::{Client, ENDPOINTS, Error, Pages};
+use ouraring::{Client, DateRange, ENDPOINTS, Error, Pages};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
@@ -60,7 +60,9 @@ async fn every_endpoint_has_a_typed_method_for_its_path() {
     }
     let client = client(&server);
     for endpoint in ENDPOINTS {
-        let decoded = call_typed_method(&client, endpoint.name)
+        // No bounds, so nothing is filtered: some fixtures are not dated in
+        // November 2026.
+        let decoded = call_typed_method(&client, endpoint.name, DateRange::default())
             .await
             .unwrap_or_else(|e| panic!("{}: {e}", endpoint.name));
         assert!(decoded > 0, "{}: decoded nothing", endpoint.name);

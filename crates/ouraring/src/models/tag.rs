@@ -25,4 +25,4 @@ pub struct Tag {
 }
 
 impl_extra!(Tag);
-document!(Tag, "tag");
+document!(Tag, "tag", day);

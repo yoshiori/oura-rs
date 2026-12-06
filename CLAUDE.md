@@ -118,8 +118,14 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 
 1. Get a token from the `TokenSource`.
 2. `GET {base_url}{path}?{query}` with `Authorization: Bearer` and `User-Agent`.
-3. 401: call `renew(&rejected)` once; a different token is retried once,
-   otherwise `Error::Unauthorized`. A second 401 is never renewed again.
+3. 401: if its `detail` starts with "Token is not authorized" AND has a
+   "scope" word (Oura's answer for a missing scope, matched loosely, scope =
+   the word before "scope"), `Error::InsufficientScope` with no renew and no
+   retry. The prefix alone is not enough: Oura's text for an expired token is
+   unknown, and a wrong scope error would stop refreshing for good, while a
+   wrong `Unauthorized` costs one refresh. Otherwise call
+   `renew(&rejected)` once; a different token is retried once, otherwise
+   `Error::Unauthorized`. A second 401 is never renewed again.
 4. 429: if `Retry-After` parses as integer seconds, retries remain and the wait
    is at most `max_wait`, sleep and retry; otherwise `Error::RateLimited` with
    all five rate-limit headers.
@@ -139,9 +145,30 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 
 Typed endpoints build their path as `<prefix>/<T::PATH>`, where the prefix is
 `/v2/usercollection` or, in sandbox mode, `/v2/sandbox/usercollection`.
-`Raw` sends the path it is given verbatim. `Series::list` splits `[start, end)`
-into windows of at most 30 days that share boundaries (`[a,b],[b,c]`); nothing
-is deduplicated until real data shows whether Oura's end bound is inclusive.
+`Raw` sends the path and query it is given verbatim and filters nothing.
+
+`Collection::list(range)` means "the documents whose `Document::day()` is in
+`range`", with Rust's range semantics (`DateRange` implements `RangeBounds`).
+Oura's bounds differ per endpoint (production 2026-12-06: most include both
+`start_date` and `end_date`; `daily_activity` and `sleep` are shifted by one
+day, apparently filtering on a UTC instant; the sandbox excludes `end_date`),
+so the request is one day wider on each bounded side
+(`DateRange::widened_query`) and `Pages` drops the documents outside `range`
+(`Pages::filtered`); a page can be empty while more follow, and `next_token`
+is Oura's. An empty range sends nothing; a bound at `Date::MIN` / `MAX` is
+`Error::InvalidArgument`.
+
+`Series::list(range)` means "the samples whose `Sample::timestamp()` is in
+`range`": `DateTimeRange` is `a..b` or `a..=b` (`end_included`, `RangeBounds`).
+`DateTimeRange::windows` partitions it into windows of at most 30 days
+(`[a,b)`, ..., the last ending as the range does). Production includes both
+`start_datetime` and `end_datetime`, so a sample on a shared instant comes in
+two responses; `Pages::filtered_by_window` keeps each window's own part, so it
+is yielded once. An included end is requested one second late (inclusive
+ranges are split one second shorter so that stays within 30 days). The CLI's
+`list` (`Keep::Window`) and `sync` (`window.contains` before bucketing, and in
+`merge_day`) filter the same way; `verify` scans unfiltered on purpose, to
+count the boundary duplicates.
 
 ### Adding an endpoint and its model
 
@@ -150,9 +177,12 @@ Every `/v2/usercollection/*` endpoint of spec 1.43 is implemented. For a new one
 1. Read the schema in `spec/openapi-<version>.json` (use `node -e`; there is no python).
 2. Add `models/<name>.rs` and re-export the types from `models/mod.rs`.
 3. Implement `Document` (date collection), `Sample` (datetime series) or `Record`
-   (listed without a range) with `document!` / `sample!` / `record!(Type, "path")`.
+   (listed without a range) with `document!(Type, "path", day_field)` /
+   `sample!` / `record!(Type, "path")`. The day field is the document's
+   required date (`day`, or `start_day`).
 4. Add the `Client` method returning `Collection<T>`, `Series<T>` or `Listing<T>`,
-   and its row in `ENDPOINTS` (`endpoint.rs`) and in the crate docs' endpoint table.
+   and its row in `ENDPOINTS` (`endpoint.rs`, with the same `day_field`; a unit
+   test lists every `Document` type) and in the crate docs' endpoint table.
 5. Map each new schema in `tests/spec_conformance.rs` (`models()`) and add its
    `Model` impl in `tests/model_walk/mod.rs`, listing the fields that hold structs or enums;
    do the same in the CLI's `src/verify/model.rs` (its tests fail until you do).
@@ -263,7 +293,10 @@ or the real home directory.
   (pins the clock) exist for the integration tests and are read from the
   environment only.
 - `plan.rs`: pure planners. `list` goes through `Raw::list` so unknown fields
-  survive: collections send the days verbatim, series turn them into whole days
+  survive: collections ask for a day more on each side and each `Request`'s
+  `Keep` drops the documents whose `EndpointInfo::day_field` is outside
+  `--since..=--until` (one without a parseable day is kept), as
+  `Collection::list` does; series turn them into whole days
   in the local time zone split by `DateTimeRange::windows`, listings take no
   range, `personal_info` is one object. Also the `get` ID allow-list and the
   `raw` `/v2/` check.
@@ -286,9 +319,12 @@ or the real home directory.
     `Empty` = synced without data, `Newest(day)`) into the requests:
     `COLLECTION_OVERLAP_DAYS` (7) / `SERIES_OVERLAP_DAYS` (2) before the newest
     day, `--since` only earlier, `--full` from `--since`, always through
-    tomorrow (series in UTC days, split by `DateTimeRange::windows`). Also the
-    day field per collection (`start_day` for `enhanced_tag` /
-    `rest_mode_period`) and the heart-rate key (`timestamp` + `source`).
+    tomorrow (series in UTC days, split by `DateTimeRange::windows`).
+    Collection requests start one day earlier still, because production's
+    `daily_activity` and `sleep` leave out the `start_date` day; whatever
+    comes back is merged (nothing is filtered). Also the day field per
+    collection (from `EndpointInfo::day_field`) and the heart-rate key
+    (`timestamp` + `source`).
   - `merge.rs` (pure): strict parsing of stored files (a bad line or repeated
     key is an error with its line number, never dropped); documents merge by
     `id`, sorted by (day, id) with undated first; samples bucket by UTC date,
@@ -352,7 +388,7 @@ that share a day, deduplicated by `id`; series in the 30-day windows), decodes
 each document into its model, then runs the probes. Exit status 0 only for
 `Verdict: MATCH`; a rate limit or a rejected login stops the run cleanly and
 the report names the `--endpoints` to rerun. A 3-year account needs about 300
-requests (15 × 13 chunks, 2 × 37 windows, 16 get-by-ID, 6 probe requests, plus
+requests (15 × 13 chunks, 2 × 37 windows, 16 get-by-ID, about 34 probe requests, plus
 any extra pages), well under Oura's 5000 per 5 minutes.
 
 The report (Markdown on stdout, JSON with `--report`, mode 0600) holds no
@@ -365,7 +401,14 @@ field name prints as `<key>`.
   `decode failure at <path>: <category>` (a required field missing or null, a
   type mismatch, an unparseable date), `unknown field <path> (<types>)` (landed
   in `extra()`), `unknown <Enum> value at <path>` (landed in `Unknown`).
-- **Probes**: `end_date` / `end_datetime` inclusivity, samples on shared window
+  Fields in `report::KNOWN_BEYOND_SPEC` (endpoint, field, evidence; so far
+  `producer_timestamp` of `heartrate` and `ring_battery_level`) print as
+  `known field outside the spec` instead and do not fail the verdict; a unit
+  test fails once the spec lists one of them.
+- **Probes**: `end_date` per daily collection (inclusive, exclusive, or
+  shifted by one day, as production's `daily_activity` and `sleep` are; on
+  a day whose next day has data when there is one), `end_datetime`
+  inclusivity, samples on shared window
   boundaries, which endpoints paginate, `timestamp_unix` / `producer_timestamp`
   presence, a series window fetched twice, get-by-ID against the listed
   document, `personal_info` keys.

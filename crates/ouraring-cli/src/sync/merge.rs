@@ -7,6 +7,7 @@
 //! not change.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::RangeBounds as _;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -197,6 +198,11 @@ impl Sample {
         Ok(Self { at, source, line })
     }
 
+    /// The instant of the sample.
+    pub fn at(&self) -> Timestamp {
+        self.at
+    }
+
     /// The UTC date of the sample: the day file it belongs in.
     pub fn day(&self) -> Date {
         self.at.to_zoned_datetime(TimeZone::UTC).date()
@@ -284,7 +290,7 @@ pub fn merge_day(
     fetched: Vec<Sample>,
     window: &DateTimeRange,
 ) -> (Vec<Sample>, DayCounts) {
-    let in_window = |at: Timestamp| window.start() <= at && at < window.end();
+    let in_window = |at: Timestamp| window.contains(&at);
     let mut merged: BTreeMap<SampleKey, Sample> = BTreeMap::new();
     let mut replaced: HashMap<SampleKey, Sample> = HashMap::new();
     for sample in stored {

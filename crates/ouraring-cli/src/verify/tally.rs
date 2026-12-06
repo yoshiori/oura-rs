@@ -175,6 +175,7 @@ impl Tally {
                     types,
                 })
                 .collect(),
+            known_fields: Vec::new(),
             unknown_enum_values: self
                 .enums
                 .into_iter()

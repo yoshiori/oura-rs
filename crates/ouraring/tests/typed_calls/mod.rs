@@ -2,8 +2,7 @@
 //! by `endpoints.rs` (mock server) and `sandbox_live.rs` (real sandbox).
 
 use jiff::Timestamp;
-use jiff::civil::date;
-use ouraring::{Client, Pages, Result};
+use ouraring::{Client, DateRange, Pages, Result};
 use serde::de::DeserializeOwned;
 
 use crate::common::within_test_timeout;
@@ -15,11 +14,10 @@ async fn count<T: DeserializeOwned>(pages: Pages<T>) -> Result<usize> {
 /// Lists the endpoint `name` (fetches it, for `personal_info`) through its
 /// typed method and returns how many items were decoded.
 ///
-/// Dates: 2026-11-01 to 2026-11-04; datetimes: one week from
+/// Collections are listed for `days`; datetimes: one week from
 /// 2026-11-01T00:00:00Z. Panics for a name it does not know, so a new
 /// `ENDPOINTS` entry without a typed method fails the tests.
-pub async fn call_typed_method(client: &Client, name: &str) -> Result<usize> {
-    let days = date(2026, 11, 1)..=date(2026, 11, 4);
+pub async fn call_typed_method(client: &Client, name: &str, days: DateRange) -> Result<usize> {
     let start: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
     let end: Timestamp = "2026-11-08T00:00:00Z".parse().unwrap();
     match name {

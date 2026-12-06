@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ouraring::models::*;
+use ouraring::oauth::Scope;
 use ouraring::webhook::{
     Admin, CreateSubscription, DataType, Operation, Subscription, UpdateSubscription,
 };
@@ -585,12 +586,13 @@ const LOOSER_THAN_SPEC: &[(&str, &str, &str)] = &[
     (
         "PublicHeartRateRow",
         "timestamp_unix",
-        "the sandbox omits it (2026-12-05); to be settled against real data",
+        "the sandbox omits it (2026-12-05), and so does production: absent from all 241,059 \
+         samples of one account (2026-12-06)",
     ),
     (
         "PublicRingBatteryLevelRow",
         "timestamp_unix",
-        "the sandbox omits it (2026-12-05); to be settled against real data",
+        "the sandbox omits it (2026-12-05), as production does for heartrate (2026-12-06)",
     ),
 ];
 
@@ -654,6 +656,67 @@ fn required_properties_are_required_in_rust() {
     assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
 }
 
+/// OAuth scopes the crate names although the spec does not list them, and
+/// the evidence that the API requires them.
+const SCOPES_BEYOND_SPEC: &[(&str, &str)] = &[
+    (
+        "stress",
+        "production daily_resilience answers 401 \"Token is not authorized access stress \
+         scope.\" without it (2026-12-06)",
+    ),
+    (
+        "ring_configuration",
+        "production ring_configuration and ring_battery_level answer 401 \"Token is not \
+         authorized access ring_configuration scope.\" without it (2026-12-06)",
+    ),
+];
+
+/// Every scope of the spec is a named `Scope` in `Scope::ALL`; every named
+/// scope beyond the spec is in [`SCOPES_BEYOND_SPEC`] with its evidence, and
+/// `Scope::ALL` holds nothing else.
+#[test]
+fn scopes_match_the_spec() {
+    let spec = load_spec();
+    let in_spec: BTreeSet<&str> =
+        spec["components"]["securitySchemes"]["OAuth2"]["flows"]["authorizationCode"]["scopes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+    let all: BTreeSet<&str> = Scope::ALL.iter().map(Scope::as_str).collect();
+    let mut problems = Vec::new();
+    for name in &in_spec {
+        if matches!(Scope::from(*name), Scope::Unknown(_)) {
+            problems.push(format!("{name}: in the spec but not a named Scope; add it"));
+        }
+        if !all.contains(name) {
+            problems.push(format!("{name}: in the spec but not in Scope::ALL"));
+        }
+    }
+    for (name, _) in SCOPES_BEYOND_SPEC {
+        if in_spec.contains(name) {
+            problems.push(format!(
+                "{name}: listed in SCOPES_BEYOND_SPEC but the spec has it now; remove the entry"
+            ));
+        }
+        if matches!(Scope::from(*name), Scope::Unknown(_)) {
+            problems.push(format!(
+                "{name}: listed in SCOPES_BEYOND_SPEC but not a named Scope"
+            ));
+        }
+    }
+    for name in &all {
+        if !in_spec.contains(name) && !SCOPES_BEYOND_SPEC.iter().any(|(n, _)| n == name) {
+            problems.push(format!(
+                "{name}: in Scope::ALL but not in the spec; list it in SCOPES_BEYOND_SPEC with \
+                 the evidence"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
+}
+
 #[test]
 fn endpoint_table_matches_the_spec() {
     let spec = load_spec();
@@ -703,6 +766,55 @@ fn endpoint_table_matches_the_spec() {
         table, in_spec,
         "ENDPOINTS (left) differs from the spec's {PREFIX}* paths (right)"
     );
+}
+
+/// The schema of one element of a list endpoint's `data`.
+fn list_item_schema<'s>(spec: &'s Value, name: &str) -> &'s Value {
+    let response = &spec["paths"][format!("/v2/usercollection/{name}")]["get"]["responses"]["200"]
+        ["content"]["application/json"]["schema"];
+    let list = response
+        .get("anyOf")
+        .map_or(response, |alternatives| &alternatives[0]);
+    let list_name = ref_name(list).unwrap_or_else(|| panic!("{name}: no list schema"));
+    let item = &schemas(spec)[list_name]["properties"]["data"]["items"];
+    let item_name = ref_name(item).unwrap_or_else(|| panic!("{name}: no item schema"));
+    &schemas(spec)[item_name]
+}
+
+/// `EndpointInfo::day_field` (what `Collection::list` filters on) is set for
+/// collections only, and names a required, non-null date of the document.
+#[test]
+fn day_fields_are_required_dates_of_the_documents() {
+    let spec = load_spec();
+    let mut problems = Vec::new();
+    for endpoint in ENDPOINTS {
+        let Some(field) = endpoint.day_field else {
+            if endpoint.kind == EndpointKind::Collection {
+                problems.push(format!(
+                    "{}: a collection without a day_field",
+                    endpoint.name
+                ));
+            }
+            continue;
+        };
+        if endpoint.kind != EndpointKind::Collection {
+            problems.push(format!("{}: day_field on a non-collection", endpoint.name));
+            continue;
+        }
+        let item = list_item_schema(&spec, endpoint.name);
+        let required = item["required"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|p| p == field));
+        let property = &item["properties"][field];
+        let is_date = ref_name(property) == Some("ISODate") || property["format"] == "date";
+        if !required || !is_date {
+            problems.push(format!(
+                "{}.{field}: not a required, non-null date ({property})",
+                endpoint.name
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
 }
 
 #[test]
