@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+Fixes from an independent review of the 0.2.0 API before 1.0.
+
 ## [0.2.0] - 2026-12-06
 
 The first release of the command-line tool `ouraring-cli`, and a library
@@ -250,6 +254,7 @@ response fails with `Error::Decode`.
   - `challenge_response` for the callback URL's verification request.
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
 
-[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yoshiori/oura-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/yoshiori/oura-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yoshiori/oura-rs/releases/tag/v0.1.0
