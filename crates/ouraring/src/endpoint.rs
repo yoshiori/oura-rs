@@ -171,6 +171,26 @@ impl<T: Document> Collection<T> {
     /// [`Error::InvalidArgument`], without a request, if a bound is
     /// [`Date::MIN`] or [`Date::MAX`], since the day beyond it cannot be
     /// requested.
+    ///
+    /// ```no_run
+    /// use ouraring::{Client, jiff::civil::date};
+    ///
+    /// # async fn run() -> ouraring::Result<()> {
+    /// let client = Client::sandbox();
+    /// // 1 to 7 November, both included.
+    /// let week = client
+    ///     .daily_sleep()
+    ///     .list(date(2026, 11, 1)..=date(2026, 11, 7))
+    ///     .all()
+    ///     .await?;
+    /// // Everything from 1 November on.
+    /// let mut since = client.daily_activity().list(date(2026, 11, 1)..);
+    /// while let Some(day) = since.next().await? {
+    ///     println!("{}: {:?} steps", day.day, day.steps);
+    /// }
+    /// # let _ = week;
+    /// # Ok(()) }
+    /// ```
     pub fn list(&self, range: impl Into<DateRange>) -> Pages<T> {
         let range = range.into();
         let path = self.client.typed_path(T::PATH);
@@ -275,6 +295,25 @@ impl<T: Sample> Series<T> {
     /// can therefore be empty while more follow (see [`Pages`]). Oura also
     /// paginates long windows of `heartrate`; the pager follows them. An
     /// empty or inverted range sends no request and yields nothing.
+    ///
+    /// ```no_run
+    /// use ouraring::Client;
+    /// use ouraring::jiff::Timestamp;
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::sandbox();
+    /// let start: Timestamp = "2026-11-01T00:00:00Z".parse()?;
+    /// let end: Timestamp = "2026-12-01T00:00:00Z".parse()?;
+    /// // November; a sample at `end` is left out.
+    /// let mut samples = client.heartrate().list(start..end);
+    /// while let Some(sample) = samples.next().await? {
+    ///     println!("{} {} bpm", sample.timestamp, sample.bpm);
+    /// }
+    /// // `start..=end` includes a sample at `end`.
+    /// let battery = client.ring_battery_level().list(start..=end).all().await?;
+    /// # let _ = battery;
+    /// # Ok(()) }
+    /// ```
     pub fn list(&self, range: impl Into<DateTimeRange>) -> Pages<T> {
         let windows: Vec<DateTimeRange> = range.into().windows().collect();
         let queries = windows.iter().map(DateTimeRange::query).collect();

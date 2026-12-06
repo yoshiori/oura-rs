@@ -197,9 +197,22 @@ pub async fn run(
         )));
     }
     if !quiet {
-        let _ = writeln!(stderr, "ouraring: synced {total} endpoints into {dir}");
+        let _ = writeln!(
+            stderr,
+            "ouraring: synced {} into {dir}",
+            endpoint_count(total)
+        );
     }
     Ok(())
+}
+
+/// "1 endpoint", "2 endpoints".
+fn endpoint_count(n: usize) -> String {
+    if n == 1 {
+        "1 endpoint".to_owned()
+    } else {
+        format!("{n} endpoints")
+    }
 }
 
 fn stops_the_run(error: &CliError) -> bool {
@@ -328,4 +341,16 @@ fn invalid_response(target: Target, reason: &str) -> CliError {
         "Oura sent {reason} for {}; nothing was written for it, report this if it persists",
         target.name()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_summary_counts_endpoints_in_the_singular_and_plural() {
+        assert_eq!(endpoint_count(1), "1 endpoint");
+        assert_eq!(endpoint_count(2), "2 endpoints");
+        assert_eq!(endpoint_count(0), "0 endpoints");
+    }
 }
