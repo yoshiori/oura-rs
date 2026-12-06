@@ -339,6 +339,48 @@ async fn a_second_run_requests_only_the_overlap_and_changes_nothing() {
     );
 }
 
+/// Oura includes both bounds of a series request, so the sample on the
+/// instant two windows share comes in both responses; it is counted and
+/// stored once.
+#[tokio::test]
+async fn a_sample_on_a_window_boundary_is_stored_once() {
+    let setup = Setup::new().await;
+    let boundary = json!({"bpm": 2, "source": "rest", "timestamp": "2026-10-31T00:00:00+00:00"});
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/heartrate")))
+        .and(query_param("end_datetime", "2026-10-31T00:00:00Z"))
+        .respond_with(ok(json!([
+            {"bpm": 1, "source": "rest", "timestamp": "2026-10-30T23:59:59+00:00"},
+            boundary,
+        ])))
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/heartrate")))
+        .and(query_param("start_datetime", "2026-10-31T00:00:00Z"))
+        .respond_with(ok(json!([boundary])))
+        .mount(&setup.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/heartrate")))
+        .and(query_param("start_datetime", "2026-11-30T00:00:00Z"))
+        .respond_with(ok(json!([])))
+        .mount(&setup.server)
+        .await;
+
+    let output = setup.sync(&["--endpoints", "heartrate", "--since", "2026-10-01"]);
+
+    output.assert_success();
+    assert!(
+        output
+            .stderr
+            .contains("heartrate: 2 fetched, 2 new, 0 updated, 0 removed, 2 day files written"),
+        "{output:#?}"
+    );
+    assert_eq!(setup.read("heartrate/2026-10-31.jsonl").lines().count(), 1);
+    assert_eq!(setup.requests_to("heartrate").await.len(), 3);
+}
+
 #[tokio::test]
 async fn since_on_a_later_run_backfills_but_never_starts_later() {
     let setup = Setup::new().await;

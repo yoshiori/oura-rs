@@ -151,6 +151,10 @@ macro_rules! sample {
         impl crate::endpoint::sealed::Sealed for $name {}
         impl crate::Sample for $name {
             const PATH: &'static str = $path;
+
+            fn timestamp(&self) -> ::jiff::Timestamp {
+                self.timestamp
+            }
         }
     };
 }

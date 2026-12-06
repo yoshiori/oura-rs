@@ -1,6 +1,8 @@
 //! Turns `list`, `get` and `raw` arguments into the requests to send. Pure:
 //! "today" and the time zone are passed in.
 
+use std::ops::RangeBounds as _;
+
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
@@ -97,6 +99,11 @@ pub enum Keep {
         since: Date,
         until: Date,
     },
+    /// Samples whose `timestamp` is in this window. Oura includes both
+    /// bounds of a request, so the sample on the instant two windows share
+    /// comes back twice; keeping each window's own part prints it once. A
+    /// sample without a parseable `timestamp` is kept.
+    Window(DateTimeRange),
 }
 
 impl Keep {
@@ -113,6 +120,14 @@ impl Keep {
                 .and_then(|day| day.parse::<Date>().ok())
             {
                 Some(day) => (since..=until).contains(&day),
+                None => true,
+            },
+            Self::Window(window) => match item
+                .get("timestamp")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|at| at.parse::<Timestamp>().ok())
+            {
+                Some(at) => window.contains(&at),
                 None => true,
             },
         }
@@ -206,11 +221,12 @@ pub fn plan_list(
             )?;
             let requests = DateTimeRange::new(start, end)
                 .windows()
-                .map(|window| {
-                    Request::all(vec![
+                .map(|window| Request {
+                    query: vec![
                         ("start_datetime".to_owned(), window.start().to_string()),
                         ("end_datetime".to_owned(), window.end().to_string()),
-                    ])
+                    ],
+                    keep: Keep::Window(window),
                 })
                 .collect();
             Ok(ListPlan::Pages { path, requests })
@@ -529,12 +545,22 @@ mod tests {
             plan,
             ListPlan::Pages {
                 path: "/v2/usercollection/heartrate".into(),
-                requests: vec![Request::all(q(&[
-                    ("start_datetime", "2026-10-31T15:00:00Z"),
-                    ("end_datetime", "2026-11-04T15:00:00Z"),
-                ]))],
+                requests: vec![window_request(
+                    "2026-10-31T15:00:00Z",
+                    "2026-11-04T15:00:00Z"
+                )],
             }
         );
+    }
+
+    fn window_request(start: &str, end: &str) -> Request {
+        Request {
+            query: q(&[("start_datetime", start), ("end_datetime", end)]),
+            keep: Keep::Window(DateTimeRange::new(
+                start.parse().unwrap(),
+                end.parse().unwrap(),
+            )),
+        }
     }
 
     #[test]
@@ -550,17 +576,25 @@ mod tests {
             ListPlan::Pages {
                 path: "/v2/sandbox/usercollection/ring_battery_level".into(),
                 requests: vec![
-                    Request::all(q(&[
-                        ("start_datetime", "2026-01-01T00:00:00Z"),
-                        ("end_datetime", "2026-01-31T00:00:00Z"),
-                    ])),
-                    Request::all(q(&[
-                        ("start_datetime", "2026-01-31T00:00:00Z"),
-                        ("end_datetime", "2026-03-02T00:00:00Z"),
-                    ])),
+                    window_request("2026-01-01T00:00:00Z", "2026-01-31T00:00:00Z"),
+                    window_request("2026-01-31T00:00:00Z", "2026-03-02T00:00:00Z"),
                 ],
             }
         );
+    }
+
+    #[test]
+    fn a_window_keeps_its_own_samples_only() {
+        let keep = window_request("2026-01-01T00:00:00Z", "2026-01-31T00:00:00Z").keep;
+        assert!(keep.keeps(&json!({"timestamp": "2026-01-01T00:00:00Z"})));
+        assert!(keep.keeps(&json!({"timestamp": "2026-01-30T23:59:59+00:00"})));
+        // The next window's first instant, which Oura returns here too.
+        assert!(!keep.keeps(&json!({"timestamp": "2026-01-31T00:00:00Z"})));
+        assert!(!keep.keeps(&json!({"timestamp": "2026-01-31T09:00:00+09:00"})));
+        assert!(!keep.keeps(&json!({"timestamp": "2025-12-31T23:59:59Z"})));
+        // Samples that cannot be placed are kept.
+        assert!(keep.keeps(&json!({"timestamp": null})));
+        assert!(keep.keeps(&json!({"bpm": 60})));
     }
 
     #[test]

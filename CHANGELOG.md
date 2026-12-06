@@ -68,6 +68,18 @@ until its first release.
   `fn day(&self) -> Date`, and `EndpointInfo` has
   `day_field: Option<&'static str>`: the field `Collection::list` filters on
   (`day`, or `start_day` for `enhanced_tag` and `rest_mode_period`).
+- `ouraring` (breaking): `Series::list(range)` yields the samples whose
+  instant is in `range`, each once. Production includes both
+  `start_datetime` and `end_datetime`, so 0.1.0 yielded a sample on the
+  instant two 30-day windows share twice, and a sample at `end` of `a..end`.
+  `DateTimeRange::windows` now partitions the range (`[a, b)`, ..., the last
+  ending as the range does) and each window keeps only its own samples, so a
+  page can be empty while more follow. `a..=b` is supported:
+  `From<RangeInclusive<Timestamp>>`, `DateTimeRange::new_inclusive`,
+  `end_included()` and `RangeBounds<Timestamp>`; its end is requested one
+  second late. The sealed `Sample` trait has `fn timestamp(&self) -> Timestamp`.
+- `ouraring-cli`: `list` of a series prints, and `sync` stores and counts, a
+  sample on a 30-day window boundary once.
 - `ouraring-cli`: `list --since A --until B` of a daily collection prints the
   documents of days A to B on every endpoint (it asks for one more day on
   each side and leaves out the others; a document without a day is printed).

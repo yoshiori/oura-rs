@@ -554,6 +554,109 @@ async fn series_splits_long_ranges_into_thirty_day_windows() {
     );
 }
 
+fn beat(timestamp: &str, bpm: i64) -> Value {
+    json!({"timestamp": timestamp, "bpm": bpm, "source": "rest"})
+}
+
+/// Serves heart rate as production does: every sample in
+/// `[start_datetime, end_datetime]`, both bounds included.
+async fn serve_inclusive_heartrate(server: &MockServer, samples: Vec<Value>) {
+    Mock::given(path(HEARTRATE_PATH))
+        .respond_with(move |request: &Request| {
+            let query = query_of(request);
+            let bound = |name: &str| -> Timestamp {
+                query
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .unwrap()
+                    .1
+                    .parse()
+                    .unwrap()
+            };
+            let (start, end) = (bound("start_datetime"), bound("end_datetime"));
+            let data: Vec<&Value> = samples
+                .iter()
+                .filter(|s| {
+                    let at: Timestamp = s["timestamp"].as_str().unwrap().parse().unwrap();
+                    start <= at && at <= end
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({"data": data, "next_token": null}))
+        })
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_sample_on_a_shared_window_boundary_is_yielded_once() {
+    let server = MockServer::start().await;
+    // 2026-12-01 is where the first 30-day window ends and the second starts.
+    serve_inclusive_heartrate(
+        &server,
+        vec![
+            beat("2026-11-30T23:59:59Z", 1),
+            beat("2026-12-01T00:00:00Z", 2),
+            beat("2026-12-01T00:00:01Z", 3),
+        ],
+    )
+    .await;
+    let start: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
+    let end: Timestamp = "2026-12-10T00:00:00Z".parse().unwrap();
+
+    let samples = within_test_timeout(client(&server).heartrate().list(start..end).all())
+        .await
+        .unwrap();
+
+    let bpm: Vec<i64> = samples.iter().map(|s| s.bpm).collect();
+    assert_eq!(bpm, [1, 2, 3]);
+    // Both windows did return the boundary sample.
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn series_ranges_have_rust_range_semantics() {
+    let server = MockServer::start().await;
+    serve_inclusive_heartrate(
+        &server,
+        vec![
+            beat("2026-10-31T23:59:59Z", 0),
+            beat("2026-11-01T00:00:00Z", 1),
+            beat("2026-11-01T12:00:00Z", 2),
+            beat("2026-11-02T00:00:00Z", 3),
+            beat("2026-11-02T00:00:01Z", 4),
+        ],
+    )
+    .await;
+    let heartrate = client(&server).heartrate();
+    let a: Timestamp = "2026-11-01T00:00:00Z".parse().unwrap();
+    let b: Timestamp = "2026-11-02T00:00:00Z".parse().unwrap();
+    let bpm = |samples: Vec<ouraring::models::HeartRate>| -> Vec<i64> {
+        samples.iter().map(|s| s.bpm).collect()
+    };
+
+    let half_open = within_test_timeout(heartrate.list(a..b).all())
+        .await
+        .unwrap();
+    assert_eq!(bpm(half_open), [1, 2]);
+    let closed = within_test_timeout(heartrate.list(a..=b).all())
+        .await
+        .unwrap();
+    assert_eq!(bpm(closed), [1, 2, 3]);
+    let instant = within_test_timeout(heartrate.list(b..=b).all())
+        .await
+        .unwrap();
+    assert_eq!(bpm(instant), [3]);
+    // The included end is asked for a second later, in case Oura left it out.
+    let queries: Vec<_> = requests(&server).await.iter().map(query_of).collect();
+    assert_eq!(
+        queries[1],
+        pairs(&[
+            ("start_datetime", "2026-11-01T00:00:00Z"),
+            ("end_datetime", "2026-11-02T00:00:01Z"),
+        ])
+    );
+}
+
 #[tokio::test]
 async fn empty_and_inverted_series_ranges_send_no_request() {
     let server = MockServer::start().await;

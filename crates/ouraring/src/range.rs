@@ -159,58 +159,139 @@ impl From<(Bound<Date>, Bound<Date>)> for DateRange {
     }
 }
 
-/// A `[start, end)` time range for a datetime series such as heart rate.
+/// A time range for a datetime series such as heart rate: `start..end`
+/// (end excluded) or `start..=end` (end included), as Rust ranges of
+/// [`jiff::Timestamp`]s mean.
 ///
-/// Build one from a Rust range of [`jiff::Timestamp`]s (`start..end`).
 /// [`Series::list`](crate::Series::list) splits it into windows of at most
-/// 30 days, the most Oura accepts per request. An empty or inverted range
-/// (`start >= end`) sends no request and yields nothing.
+/// 30 days, the most Oura accepts per request, and yields the samples whose
+/// instant is in the range, each once. An empty or inverted range sends no
+/// request and yields nothing.
+///
+/// Oura's production API includes both `start_datetime` and `end_datetime`
+/// (observed 2026-12-06), so a sample on the instant two windows share comes
+/// back in both responses; each window keeps only its own part of the range
+/// ([`contains`](RangeBounds::contains)), so the sample is yielded once. For
+/// an end-inclusive range, the last request ends one second later, so the
+/// end instant is covered whether or not Oura includes `end_datetime`.
 ///
 /// Bounds are sent as RFC 3339 UTC (`2026-11-01T00:00:00Z`).
+///
+/// ```
+/// use std::ops::RangeBounds as _;
+/// use ouraring::DateTimeRange;
+/// use ouraring::jiff::Timestamp;
+///
+/// let a: Timestamp = "2026-11-01T00:00:00Z".parse()?;
+/// let b: Timestamp = "2026-11-02T00:00:00Z".parse()?;
+/// assert!(!DateTimeRange::from(a..b).contains(&b));
+/// assert!(DateTimeRange::from(a..=b).contains(&b));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DateTimeRange {
     start: Timestamp,
     end: Timestamp,
+    end_included: bool,
 }
 
 impl DateTimeRange {
-    /// Creates a range from `start` to `end`.
+    /// Creates the range `start..end`, which leaves out `end`.
     pub fn new(start: Timestamp, end: Timestamp) -> Self {
-        Self { start, end }
+        Self {
+            start,
+            end,
+            end_included: false,
+        }
     }
 
-    /// The start bound.
+    /// Creates the range `start..=end`, which includes `end`.
+    pub fn new_inclusive(start: Timestamp, end: Timestamp) -> Self {
+        Self {
+            start,
+            end,
+            end_included: true,
+        }
+    }
+
+    /// The start bound, always included.
     pub fn start(&self) -> Timestamp {
         self.start
     }
 
-    /// The end bound.
+    /// The end bound; [`end_included`](Self::end_included) says whether it
+    /// is part of the range.
     pub fn end(&self) -> Timestamp {
         self.end
+    }
+
+    /// Whether [`end`](Self::end) is part of the range (`start..=end`).
+    pub fn end_included(&self) -> bool {
+        self.end_included
     }
 
     /// The consecutive windows of at most 30 days that
     /// [`Series::list`](crate::Series::list) requests for this range, in
     /// order.
     ///
-    /// Adjacent windows share their boundary instant (`[a, b]`, `[b, c]`). An
-    /// empty or inverted range has no windows. Useful to list a series
-    /// through [`Raw::list`](crate::Raw::list), which sends one range per call.
+    /// The windows partition the range: each but the last is `[a, b)`, and
+    /// the last ends as the range does, so every instant of the range is in
+    /// exactly one window. A request for a window still sends both of its
+    /// bounds, and Oura includes `end_datetime`, so filter each response with
+    /// its window's [`contains`](RangeBounds::contains) to avoid duplicates
+    /// on the shared instants. An empty or inverted range has no windows.
+    /// Useful to list a series through [`Raw::list`](crate::Raw::list), which
+    /// sends one range per call.
     pub fn windows(self) -> impl Iterator<Item = DateTimeRange> {
-        split_windows(self.start, self.end, MAX_SERIES_WINDOW)
+        // The last request of an end-inclusive range ends a second late (see
+        // `query`), which must still fit in Oura's 30 days.
+        let max = if self.end_included {
+            MAX_SERIES_WINDOW - SignedDuration::from_secs(1)
+        } else {
+            MAX_SERIES_WINDOW
+        };
+        let mut windows: Vec<DateTimeRange> = split_windows(self.start, self.end, max)
             .into_iter()
             .map(|(start, end)| DateTimeRange::new(start, end))
+            .collect();
+        if self.end_included {
+            match windows.last_mut() {
+                Some(last) => last.end_included = true,
+                None if self.start == self.end => windows.push(self),
+                None => {}
+            }
+        }
+        windows.into_iter()
     }
 
-    pub(crate) fn window_queries(self) -> Vec<Vec<(String, String)>> {
-        self.windows()
-            .map(|window| {
-                vec![
-                    ("start_datetime".to_owned(), window.start.to_string()),
-                    ("end_datetime".to_owned(), window.end.to_string()),
-                ]
-            })
-            .collect()
+    /// The query of one window: its bounds, the end one second later when
+    /// it is included.
+    pub(crate) fn query(&self) -> Vec<(String, String)> {
+        let end = if self.end_included {
+            self.end
+                .checked_add(SignedDuration::from_secs(1))
+                .unwrap_or(self.end)
+        } else {
+            self.end
+        };
+        vec![
+            ("start_datetime".to_owned(), self.start.to_string()),
+            ("end_datetime".to_owned(), end.to_string()),
+        ]
+    }
+}
+
+impl RangeBounds<Timestamp> for DateTimeRange {
+    fn start_bound(&self) -> Bound<&Timestamp> {
+        Bound::Included(&self.start)
+    }
+
+    fn end_bound(&self) -> Bound<&Timestamp> {
+        if self.end_included {
+            Bound::Included(&self.end)
+        } else {
+            Bound::Excluded(&self.end)
+        }
     }
 }
 
@@ -220,11 +301,17 @@ impl From<Range<Timestamp>> for DateTimeRange {
     }
 }
 
+impl From<RangeInclusive<Timestamp>> for DateTimeRange {
+    fn from(range: RangeInclusive<Timestamp>) -> Self {
+        let (start, end) = range.into_inner();
+        Self::new_inclusive(start, end)
+    }
+}
+
 /// Splits `[start, end)` into consecutive windows no longer than `max`.
 ///
-/// Adjacent windows share their boundary instant (`[a, b], [b, c]`) because it
-/// is not yet known whether Oura treats `end_datetime` as inclusive. Nothing
-/// is deduplicated. An empty or inverted range yields no windows.
+/// Adjacent windows meet at their boundary instant (`[a, b), [b, c)`). An
+/// empty or inverted range yields no windows.
 fn split_windows(
     start: Timestamp,
     end: Timestamp,
@@ -311,24 +398,59 @@ mod tests {
         assert!(split_windows(b, a, MAX_SERIES_WINDOW).is_empty());
     }
 
+    fn queries(range: DateTimeRange) -> Vec<String> {
+        range
+            .windows()
+            .flat_map(|w| w.query())
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect()
+    }
+
     #[test]
     fn window_queries_use_rfc3339_utc() {
         let range =
             DateTimeRange::from(ts("2026-11-01T09:00:00+09:00")..ts("2026-11-02T00:00:00Z"));
         assert_eq!(
-            range.window_queries(),
-            vec![vec![
-                (
-                    "start_datetime".to_owned(),
-                    "2026-11-01T00:00:00Z".to_owned()
-                ),
-                ("end_datetime".to_owned(), "2026-11-02T00:00:00Z".to_owned()),
-            ]]
+            queries(range),
+            [
+                "start_datetime=2026-11-01T00:00:00Z",
+                "end_datetime=2026-11-02T00:00:00Z"
+            ]
         );
     }
 
     #[test]
-    fn windows_are_the_ranges_series_list_requests() {
+    fn an_included_end_is_requested_a_second_later() {
+        let range = DateTimeRange::from(ts("2026-11-01T00:00:00Z")..=ts("2026-11-02T00:00:00Z"));
+        assert_eq!(
+            queries(range),
+            [
+                "start_datetime=2026-11-01T00:00:00Z",
+                "end_datetime=2026-11-02T00:00:01Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn date_time_ranges_have_rust_range_semantics() {
+        let a = ts("2026-11-01T00:00:00Z");
+        let b = ts("2026-11-02T00:00:00Z");
+        let before = ts("2026-10-31T23:59:59Z");
+        let half_open = DateTimeRange::from(a..b);
+        let closed = DateTimeRange::from(a..=b);
+        assert!(!half_open.end_included());
+        assert!(closed.end_included());
+        assert_eq!(closed, DateTimeRange::new_inclusive(a, b));
+        for range in [half_open, closed] {
+            assert!(range.contains(&a));
+            assert!(!range.contains(&before));
+        }
+        assert!(!half_open.contains(&b));
+        assert!(closed.contains(&b));
+    }
+
+    #[test]
+    fn windows_partition_the_range() {
         let start = ts("2026-01-01T00:00:00Z");
         let middle = start.checked_add(day(30)).unwrap();
         let end = start.checked_add(day(45)).unwrap();
@@ -341,6 +463,37 @@ mod tests {
             ]
         );
         assert_eq!(DateTimeRange::new(end, start).windows().count(), 0);
+        assert_eq!(DateTimeRange::new(start, start).windows().count(), 0);
+
+        // Every instant is in exactly one window, the shared ones included.
+        for range in [
+            DateTimeRange::new(start, end),
+            DateTimeRange::new_inclusive(start, end),
+        ] {
+            let windows: Vec<_> = range.windows().collect();
+            for t in [start, middle, end, ts("2026-01-20T12:00:00Z")] {
+                let holders = windows.iter().filter(|w| w.contains(&t)).count();
+                assert_eq!(holders, usize::from(range.contains(&t)), "{t} in {range:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_inclusive_range_of_one_instant_is_one_window() {
+        let t = ts("2026-11-01T00:00:00Z");
+        let windows: Vec<_> = DateTimeRange::from(t..=t).windows().collect();
+        assert_eq!(windows, [DateTimeRange::new_inclusive(t, t)]);
+        assert!(windows[0].contains(&t));
+    }
+
+    #[test]
+    fn inclusive_windows_fit_in_thirty_days_with_the_extra_second() {
+        let start = ts("2026-01-01T00:00:00Z");
+        let end = start.checked_add(day(60)).unwrap();
+        for window in DateTimeRange::new_inclusive(start, end).windows() {
+            let requested_end: Timestamp = window.query()[1].1.parse().unwrap();
+            assert!(window.start().duration_until(requested_end) <= MAX_SERIES_WINDOW);
+        }
     }
 
     fn dates(query: Option<Vec<(String, String)>>) -> Option<Vec<String>> {

@@ -52,12 +52,15 @@ pub struct Pages<T> {
     /// An error detected before any request (such as an invalid path),
     /// returned by the first call.
     pending_error: Option<Error>,
-    /// Which received items belong to the list; the others are dropped
-    /// before they are buffered or returned.
+    /// How many windows have been started; the current one is the last.
+    started: usize,
+    /// Which received items belong to the list, given the index of the
+    /// window they came from; the others are dropped before they are
+    /// buffered or returned.
     keep: Option<Keep<T>>,
 }
 
-type Keep<T> = Box<dyn Fn(&T) -> bool + Send + Sync>;
+type Keep<T> = Box<dyn Fn(&T, usize) -> bool + Send + Sync>;
 
 /// One response of a paginated list.
 #[derive(Debug, Clone)]
@@ -101,12 +104,22 @@ impl<T> Pages<T> {
             next_token: None,
             buffer: VecDeque::new(),
             pending_error: None,
+            started: 0,
             keep: None,
         }
     }
 
     /// Yields only the items for which `keep` is true.
-    pub(crate) fn filtered(mut self, keep: impl Fn(&T) -> bool + Send + Sync + 'static) -> Self {
+    pub(crate) fn filtered(self, keep: impl Fn(&T) -> bool + Send + Sync + 'static) -> Self {
+        self.filtered_by_window(move |item, _| keep(item))
+    }
+
+    /// Yields only the items for which `keep(item, window)` is true, where
+    /// `window` is the index of the query the item's response answered.
+    pub(crate) fn filtered_by_window(
+        mut self,
+        keep: impl Fn(&T, usize) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.keep = Some(Box::new(keep));
         self
     }
@@ -156,6 +169,7 @@ impl<T: DeserializeOwned> Pages<T> {
             None => match self.windows.pop_front() {
                 Some(query) => {
                     self.current = Some(query.clone());
+                    self.started += 1;
                     query
                 }
                 None => return Ok(None),
@@ -181,7 +195,8 @@ impl<T: DeserializeOwned> Pages<T> {
         }
         let mut items = response.data;
         if let Some(keep) = &self.keep {
-            items.retain(|item| keep(item));
+            let window = self.started - 1;
+            items.retain(|item| keep(item, window));
         }
         Ok(Some(Page {
             items,

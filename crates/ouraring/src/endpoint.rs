@@ -38,6 +38,10 @@ pub trait Document: sealed::Sealed + DeserializeOwned + Send + 'static {
 pub trait Sample: sealed::Sealed + DeserializeOwned + Send + 'static {
     /// The collection name in the URL, such as `heartrate`.
     const PATH: &'static str;
+
+    /// The instant of the sample (its `timestamp`), which [`Series::list`]
+    /// filters on.
+    fn timestamp(&self) -> jiff::Timestamp;
 }
 
 /// A model served by a listing such as ring configuration: listed without a
@@ -260,19 +264,26 @@ struct LatestResponse<T> {
 }
 
 impl<T: Sample> Series<T> {
-    /// Lists samples in `[start, end)`.
+    /// Lists the samples whose instant is in `range`: `start..end` leaves
+    /// out `end`, `start..=end` includes it.
     ///
-    /// The range is split into consecutive windows of at most 30 days, which
-    /// are requested in order. Adjacent windows share their boundary instant
-    /// (`[a, b]`, `[b, c]`) and nothing is deduplicated, so if Oura treats
-    /// both bounds as inclusive, a sample exactly on a boundary appears
-    /// twice. An empty or inverted range sends no request and yields nothing.
+    /// The range is split into consecutive windows of at most 30 days
+    /// ([`DateTimeRange::windows`]), which are requested in order. Oura
+    /// includes both bounds of a request, so the sample on an instant two
+    /// windows share comes back twice; each window keeps only the samples of
+    /// its own part of the range, so every sample is yielded once. A page
+    /// can therefore be empty while more follow (see [`Pages`]). Oura also
+    /// paginates long windows of `heartrate`; the pager follows them. An
+    /// empty or inverted range sends no request and yields nothing.
     pub fn list(&self, range: impl Into<DateTimeRange>) -> Pages<T> {
+        let windows: Vec<DateTimeRange> = range.into().windows().collect();
+        let queries = windows.iter().map(DateTimeRange::query).collect();
         Pages::new(
             self.client.clone(),
             self.client.typed_path(T::PATH),
-            range.into().window_queries(),
+            queries,
         )
+        .filtered_by_window(move |sample: &T, window| windows[window].contains(&sample.timestamp()))
     }
 
     /// Fetches the most recent sample (`latest=true`), if there is one.

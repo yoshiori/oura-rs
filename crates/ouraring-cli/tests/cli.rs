@@ -114,6 +114,60 @@ async fn list_of_a_series_sends_whole_days_as_datetimes() {
     assert_eq!(output.stdout.lines().count(), 1, "{output:#?}");
 }
 
+/// Oura includes both bounds of a series request, so the sample on the
+/// instant two 30-day windows share comes back twice; it is printed once.
+#[tokio::test]
+async fn a_sample_on_a_window_boundary_is_printed_once() {
+    let server = MockServer::start().await;
+    let boundary = json!({"bpm": 2, "source": "rest", "timestamp": "2026-01-31T00:00:00+00:00"});
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/heartrate"))
+        .and(query_param("end_datetime", "2026-01-31T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                {"bpm": 1, "source": "rest", "timestamp": "2026-01-30T23:59:59+00:00"},
+                boundary,
+            ],
+            "next_token": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/usercollection/heartrate"))
+        .and(query_param("start_datetime", "2026-01-31T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [boundary, {"bpm": 3, "source": "rest", "timestamp": "2026-02-01T00:00:00+00:00"}],
+            "next_token": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let sandbox = Sandbox::new(&server.uri()).with_app().env("TZ", "UTC");
+    sandbox.store_valid_tokens();
+
+    let output = sandbox.run(&[
+        "list",
+        "heartrate",
+        "--since",
+        "2026-01-01",
+        "--until",
+        "2026-02-10",
+    ]);
+
+    output.assert_success();
+    let bpm: Vec<i64> = output
+        .stdout
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["bpm"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(bpm, [1, 2, 3]);
+}
+
 #[tokio::test]
 async fn get_prints_one_document() {
     let server = MockServer::start().await;

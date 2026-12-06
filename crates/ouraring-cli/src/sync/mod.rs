@@ -12,6 +12,7 @@ pub mod plan;
 pub mod store;
 
 use std::io::Write;
+use std::ops::RangeBounds as _;
 use std::path::Path;
 
 use ouraring::{Client, DateTimeRange, ENDPOINTS, EndpointKind};
@@ -285,10 +286,13 @@ async fn sync_samples(
         let mut pages = client.raw().list(path, &query);
         while let Some(page) = pages.next_page().await? {
             for item in page.into_items() {
-                buckets.add(
-                    Sample::from_fetched(&item, keyed)
-                        .map_err(|reason| invalid_response(target, &reason))?,
-                );
+                let sample = Sample::from_fetched(&item, keyed)
+                    .map_err(|reason| invalid_response(target, &reason))?;
+                // Oura includes both bounds, so the sample on the instant
+                // two windows share comes in both; it belongs to the later.
+                if window.contains(&sample.at()) {
+                    buckets.add(sample);
+                }
             }
         }
         counts.fetched += buckets.len();

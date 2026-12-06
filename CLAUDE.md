@@ -153,9 +153,19 @@ so the request is one day wider on each bounded side
 (`DateRange::widened_query`) and `Pages` drops the documents outside `range`
 (`Pages::filtered`); a page can be empty while more follow, and `next_token`
 is Oura's. An empty range sends nothing; a bound at `Date::MIN` / `MAX` is
-`Error::InvalidArgument`. `Series::list` splits `[start, end)`
-into windows of at most 30 days that share boundaries (`[a,b],[b,c]`); nothing
-is deduplicated until real data shows whether Oura's end bound is inclusive.
+`Error::InvalidArgument`.
+
+`Series::list(range)` means "the samples whose `Sample::timestamp()` is in
+`range`": `DateTimeRange` is `a..b` or `a..=b` (`end_included`, `RangeBounds`).
+`DateTimeRange::windows` partitions it into windows of at most 30 days
+(`[a,b)`, ..., the last ending as the range does). Production includes both
+`start_datetime` and `end_datetime`, so a sample on a shared instant comes in
+two responses; `Pages::filtered_by_window` keeps each window's own part, so it
+is yielded once. An included end is requested one second late (inclusive
+ranges are split one second shorter so that stays within 30 days). The CLI's
+`list` (`Keep::Window`) and `sync` (`window.contains` before bucketing, and in
+`merge_day`) filter the same way; `verify` scans unfiltered on purpose, to
+count the boundary duplicates.
 
 ### Adding an endpoint and its model
 
