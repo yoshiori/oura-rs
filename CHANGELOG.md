@@ -36,6 +36,10 @@ Numbers as Oura spelled them in the CLI, and `DateRange` equality by days.
   days. The bounds and `Debug` still show the range as written; ranges
   reaching `Date::MIN` or `Date::MAX` compare without panicking.
   `DateTimeRange` keeps comparing its bounds as written, now documented.
+- `ouraring`: the crate docs' Stability section, the `webhook` module docs
+  and both READMEs say in the same words that webhooks are implemented from
+  Oura's spec 1.43, have never been called against the production API, and
+  are corrected under the model-correction policy. No code change.
 - `ouraring-cli`: `sync`, `list`, `get` and `raw` keep every number exactly
   as Oura spelled it (`1.10`, `1e3`, `-0.0`, integers beyond 64 bits, floats
   with 17 significant digits). 0.3 wrote them as serde_json's `Value` spells

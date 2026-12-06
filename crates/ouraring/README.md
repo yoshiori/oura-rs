@@ -51,7 +51,8 @@ the [`oauth` module](https://docs.rs/ouraring/latest/ouraring/oauth/).
 - Tolerant models: unknown fields are kept, unknown enum values become `Unknown`.
 - OAuth2 login (PKCE), a token file (mode 0600) and token refresh that is safe
   across processes, since Oura's refresh tokens are single-use.
-- Webhook subscription management (`webhook::Admin`).
+- Webhook subscription management (`webhook::Admin`), not yet verified against
+  production (see Stability).
 - One token renewal on HTTP 401, `Retry-After` handling on HTTP 429, and errors
   that say what to do.
 
@@ -106,10 +107,13 @@ of data), where every document of every endpoint decoded, with no unknown
 field or enum value besides a `producer_timestamp` on heart rate and ring
 battery samples, which is kept in `extra()`. That account had no
 `rest_mode_period` and no `session` documents, so `RestModePeriod` and
-`Session` are checked against the spec and the sandbox only;
-`webhook::Subscription` is checked against the spec only, as no subscription
-has been created against production yet. Other accounts, rings or features
-may send what that account did not.
+`Session` are checked against the spec and the sandbox only. Other accounts,
+rings or features may send what that account did not.
+
+Webhooks (`webhook`) are implemented from Oura's spec 1.43 and have never been
+called against the production API: the requests, the status codes and
+`webhook::Subscription` are unverified. Corrections follow the
+model-correction policy above.
 
 ## Known limitations
 

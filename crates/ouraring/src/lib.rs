@@ -134,9 +134,13 @@
 //! `rest_mode_period` and no `session` documents, so
 //! [`RestModePeriod`](models::RestModePeriod) and
 //! [`Session`](models::Session) are checked against the spec and the
-//! sandbox only; [`webhook::Subscription`] is checked against the spec only,
-//! as no subscription has been created against production yet. Other
-//! accounts, rings or features may send what that account did not.
+//! sandbox only. Other accounts, rings or features may send what that
+//! account did not.
+//!
+//! Webhooks ([`webhook`]) are implemented from Oura's spec 1.43 and have
+//! never been called against the production API: the requests, the status
+//! codes and [`webhook::Subscription`] are unverified. Corrections follow
+//! the model-correction policy above.
 //!
 //! # Known limitations
 //!
