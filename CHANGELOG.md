@@ -45,6 +45,13 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
 
 ### Fixed
 
+- `ouraring`: `oauth::parse_redirect` checks `state` before the `error`
+  parameter. A redirect with `error` and a missing or wrong `state` is now
+  `Error::StateMismatch`, no longer `Error::OAuth`: RFC 6749 §10.12 applies
+  the state check to error redirects too, so a forged
+  `?error=access_denied` could otherwise pass for the user declining. The
+  order of the checks is documented. `ouraring login` inherits the fix.
+
 - `ouraring`: `webhook::Subscription::expiration_time` also accepts a
   date-time without a UTC offset (`2027-01-01T00:00:00.000000`) and takes it
   as UTC. Oura's spec says only `format: date-time`, and such a value made
