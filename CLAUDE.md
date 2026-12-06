@@ -118,9 +118,12 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
 
 1. Get a token from the `TokenSource`.
 2. `GET {base_url}{path}?{query}` with `Authorization: Bearer` and `User-Agent`.
-3. 401: if its `detail` starts with "Token is not authorized" (Oura's answer
-   for a missing scope, matched loosely, scope = the word before "scope"),
-   `Error::InsufficientScope` with no renew and no retry. Otherwise call
+3. 401: if its `detail` starts with "Token is not authorized" AND has a
+   "scope" word (Oura's answer for a missing scope, matched loosely, scope =
+   the word before "scope"), `Error::InsufficientScope` with no renew and no
+   retry. The prefix alone is not enough: Oura's text for an expired token is
+   unknown, and a wrong scope error would stop refreshing for good, while a
+   wrong `Unauthorized` costs one refresh. Otherwise call
    `renew(&rejected)` once; a different token is retried once, otherwise
    `Error::Unauthorized`. A second 401 is never renewed again.
 4. 429: if `Retry-After` parses as integer seconds, retries remain and the wait

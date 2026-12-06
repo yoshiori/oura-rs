@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(named.status(), Some(401));
         let unnamed = Error::InsufficientScope {
             scope: None,
-            detail: "Token is not authorized.".into(),
+            detail: "Token is not authorized to access this scope.".into(),
         };
         let message = unnamed.to_string();
         assert!(message.contains("not granted a scope"), "{message}");

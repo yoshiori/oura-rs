@@ -829,6 +829,31 @@ async fn a_missing_scope_is_neither_renewed_nor_retried() {
     assert_eq!(requests(&server).await.len(), 1);
 }
 
+/// The missing-scope prefix alone is not a scope error: Oura's message for
+/// an expired or revoked token is unknown, and treating it as one would stop
+/// the token from ever being refreshed.
+#[tokio::test]
+async fn token_is_not_authorized_without_a_scope_is_renewed_and_retried() {
+    let server = MockServer::start().await;
+    Mock::given(path(SLEEP_PATH))
+        .and(wiremock::matchers::header("authorization", "Bearer old"))
+        .respond_with(status_with_detail(401, "Token is not authorized."))
+        .mount(&server)
+        .await;
+    Mock::given(path(SLEEP_PATH))
+        .and(wiremock::matchers::header("authorization", "Bearer new"))
+        .respond_with(sleep_page(&["a"], None))
+        .mount(&server)
+        .await;
+    let (client, renewals) = renewing_client(&server);
+
+    let days = client.daily_sleep().list(..).all().await.unwrap();
+
+    assert_eq!(days.len(), 1);
+    assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(requests(&server).await.len(), 2);
+}
+
 /// Hands back the rejected token itself, which must not be retried.
 struct SameTokenSource;
 

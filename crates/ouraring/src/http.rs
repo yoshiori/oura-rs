@@ -232,8 +232,13 @@ const MAX_SCOPE_NAME_CHARS: usize = 64;
 /// `Some(None)` if it is but the scope's name cannot be read from it.
 ///
 /// Matched loosely, since the message is not documented and has a grammar
-/// slip that may be fixed: the prefix, ignoring case, then the word before
-/// the last "scope".
+/// slip that may be fixed: the prefix, ignoring case, and a "scope" word;
+/// the name is the word before the last "scope".
+///
+/// Both are required. Scope errors are never renewed, and what Oura says for
+/// an expired or revoked token is not known: if it began with the same
+/// words, treating it as a scope error would stop the token from ever being
+/// refreshed. A missed scope error only costs one needless refresh.
 fn missing_scope(detail: &str) -> Option<Option<Scope>> {
     let detail = detail.trim();
     let prefix = detail.get(..MISSING_SCOPE_PREFIX.len())?;
@@ -245,10 +250,9 @@ fn missing_scope(detail: &str) -> Option<Option<Scope>> {
         word.trim_end_matches(|c: char| c.is_ascii_punctuation())
             .eq_ignore_ascii_case("scope")
     };
-    let name = words
-        .iter()
-        .rposition(is_scope_word)
-        .and_then(|at| at.checked_sub(1))
+    let scope_word = words.iter().rposition(is_scope_word)?;
+    let name = scope_word
+        .checked_sub(1)
         .map(|at| words[at].trim_matches(|c: char| matches!(c, '"' | '\'' | '`')))
         .filter(|name| {
             (1..=MAX_SCOPE_NAME_CHARS).contains(&name.len())
@@ -336,10 +340,13 @@ mod tests {
             ),
             // A scope error whose name cannot be read.
             ("Token is not authorized to access this scope.", Some(None)),
-            ("Token is not authorized.", Some(None)),
             ("Token is not authorized access st ress! scope", Some(None)),
             ("Token is not authorized scope", Some(None)),
-            // Not a scope error.
+            // Not a scope error: without a "scope" word it may be an expired
+            // or revoked token, which must still be renewed.
+            ("Token is not authorized.", None),
+            ("Token is not authorized: expired", None),
+            ("Token is not authorized access stress scopes", None),
             ("Token expired", None),
             ("Invalid token: not authorized access stress scope", None),
             ("", None),

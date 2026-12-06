@@ -45,8 +45,10 @@ until its first release.
   (`status()` 401). Oura answers a token without the needed scope with HTTP
   401 "Token is not authorized access <scope> scope.", which 0.1.0 reported as
   `Unauthorized` after renewing the token for nothing (spending a single-use
-  refresh token). Such a 401 is now neither renewed nor retried, and its
-  message says to log in again granting the scope.
+  refresh token). Such a 401 (a `detail` beginning "Token is not authorized"
+  that also mentions a scope) is now neither renewed nor retried, and its
+  message says to log in again granting the scope. Any other 401 is renewed
+  as before.
 
 ### Changed
 
