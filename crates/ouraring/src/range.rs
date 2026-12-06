@@ -19,11 +19,11 @@ pub(crate) const MAX_SERIES_WINDOW: SignedDuration = SignedDuration::from_hours(
 /// [`Collection::list`](crate::Collection::list) returns exactly the
 /// documents whose day ([`Document::day`](crate::Document::day)) is in the
 /// range. Oura's own bounds cannot be used for that as they are: in
-/// production most collections include both `start_date` and `end_date`,
-/// but `daily_activity` and `sleep` answer as if shifted by one day (for an
-/// account in UTC+9, `[20, 22]` returned days 21 and 22), and the sandbox
-/// excludes the `end_date` day everywhere (observed 2026-12-06). So the
-/// request asks for one more day on each bounded side and the documents are
+/// production most collections include both `start_date` and `end_date`;
+/// others, `daily_activity` and `sleep` among them, leave out the
+/// `start_date` or the `end_date` day (for an account in UTC+9); and the
+/// sandbox excludes the `end_date` day everywhere (observed 2026-12-06). So
+/// the request asks for one more day on each bounded side and the documents are
 /// filtered by their day. A bound that is open stays open: with `..`
 /// neither `start_date` nor `end_date` is sent, and Oura chooses the range.
 ///

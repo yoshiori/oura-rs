@@ -60,9 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let today = TimeZone::UTC.to_datetime(Timestamp::now()).date();
     let yesterday = today.yesterday()?;
-    // The range is sent as start_date / end_date unchanged. Oura's sandbox
-    // excludes the end_date day and production is unverified, so ending at
-    // today includes yesterday either way (and today too, if Oura has it).
+    // Yesterday and today, both included (today only once Oura has it).
     let days = client.daily_sleep().list(yesterday..=today).all().await?;
     if days.is_empty() {
         println!("No daily sleep since {yesterday} (UTC) yet.");

@@ -350,8 +350,8 @@ impl Raw {
     /// The query is sent verbatim and nothing is filtered, unlike
     /// [`Collection::list`]. So `start_date` / `end_date` mean whatever Oura
     /// makes of them: in production most collections include both days, but
-    /// `daily_activity` and `sleep` answer as if shifted by one day, and the
-    /// sandbox excludes the `end_date` day (see [`DateRange`]). To get the
+    /// some leave out the first or the last, and the sandbox excludes the
+    /// `end_date` day (see [`DateRange`]). To get the
     /// documents of some days, ask for one more day on each side and keep
     /// those whose [`EndpointInfo::day_field`] is in range.
     pub fn list(&self, path: &str, query: &[(&str, &str)]) -> Pages<serde_json::Value> {

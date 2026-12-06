@@ -2,24 +2,47 @@
 
 Command-line client for the [Oura Ring API v2](https://cloud.ouraring.com/v2/docs),
 installed as the `ouraring` binary and built on the
-[`ouraring`](https://crates.io/crates/ouraring) library.
+[`ouraring`](https://crates.io/crates/ouraring) library. It prints your Oura
+data as JSON and keeps a local copy of it as JSON Lines files for other tools
+to read.
 
 This is an unofficial project and is not affiliated with Oura Health Oy.
 
+## Install
+
 ```sh
 cargo install ouraring-cli
-ouraring --sandbox list daily_sleep   # fake data, no account needed
 ```
 
-## Setup
+This installs the `ouraring` binary into `~/.cargo/bin`. It needs Rust 1.89
+or later. Try it on Oura's sandbox, which serves fake data and needs no
+account:
 
-1. Register an application at <https://cloud.ouraring.com/oauth/applications>
-   and add the redirect URI `http://localhost:8765/callback` (or another
-   `http://localhost:<port>/<path>` URI; it must match character for
-   character).
-2. Put its credentials in `~/.config/ouraring/client.env` (or
-   `$XDG_CONFIG_HOME/ouraring/client.env`), readable only by you
-   (`chmod 600`; `ouraring` warns otherwise):
+```sh
+ouraring --sandbox list daily_sleep --since 2026-11-01 --until 2026-11-03
+```
+
+```text
+{"contributors":{"deep_sleep":90,"efficiency":70,...},"day":"2026-11-01","id":"daily_sleep-1-2026-11-1","score":73,"timestamp":"2026-11-01T00:00:00.000+00:00"}
+{"contributors":{"deep_sleep":70,"efficiency":80,...},"day":"2026-11-02","id":"daily_sleep-0-2026-11-2","score":80,"timestamp":"2026-11-02T00:00:00.000+00:00"}
+{"contributors":{"deep_sleep":90,"efficiency":70,...},"day":"2026-11-03","id":"daily_sleep-1-2026-11-3","score":73,"timestamp":"2026-11-03T00:00:00.000+00:00"}
+```
+
+## Setup for your own data
+
+Oura's API is reached through an OAuth application that you register
+yourself; `ouraring` then logs you in with it.
+
+1. **Register an application** at <https://cloud.ouraring.com/oauth/applications>.
+   - Redirect URI: `http://localhost:8765/callback`. You may choose another
+     `http://localhost:<port>/<path>` (or `http://127.0.0.1:...`) URI; it must
+     then be set as `OURA_REDIRECT_URI` below and match character for
+     character.
+   - Oura's form also requires a Privacy Policy URL and a Terms of Service
+     URL, even for an application only you use. Give pages you control.
+   - Note the client ID and client secret the application gets.
+2. **Write the credentials** to `~/.config/ouraring/client.env` (or
+   `$XDG_CONFIG_HOME/ouraring/client.env`) and make it readable only by you:
 
    ```sh
    OURA_CLIENT_ID=your-client-id
@@ -28,9 +51,15 @@ ouraring --sandbox list daily_sleep   # fake data, no account needed
    OURA_REDIRECT_URI=http://localhost:8765/callback
    ```
 
-   The file holds `KEY=value` lines, `#` comments and optionally quoted values.
-   Environment variables of the same names take precedence.
-3. Run `ouraring login`.
+   ```sh
+   chmod 600 ~/.config/ouraring/client.env
+   ```
+
+   The file holds `KEY=value` lines, `#` comments and optionally quoted
+   values. Environment variables of the same names take precedence. If the
+   file can be read by other users, commands that read it print a warning.
+3. **Log in** once with `ouraring login` (see below). The tokens are stored
+   in `tokens.json` next to `client.env` and refreshed automatically.
 
 ## Commands
 
@@ -39,33 +68,43 @@ ouraring [--sandbox] <command>
 ```
 
 `--sandbox` uses Oura's sandbox, which serves fake data and needs no
-application or login. It does not work with `login`, `logout` or
-`personal_info`; `sync --sandbox` works.
+application or login. It is refused by `login`, `logout` and
+`list personal_info` (the sandbox has no `personal_info`); `sync --sandbox`
+works. `get` does not work in the sandbox, which answers HTTP 500 for the
+IDs it lists.
+
+`ouraring --help` and `ouraring <command> --help` describe every option.
 
 ### `login`
 
 ```sh
 ouraring login                      # opens the browser, waits on 127.0.0.1:8765
-ouraring login --manual             # paste the redirect instead (containers, SSH)
+ouraring login --manual             # paste the redirect instead
 ouraring login --scopes daily,heartrate
 ```
 
 Opens Oura's authorization page (PKCE, random `state`) and receives the
-redirect on `127.0.0.1` at the redirect URI's port and path. The tokens are
-stored in `~/.config/ouraring/tokens.json` (mode 0600) and refreshed by the
-other commands when they expire. Without `--scopes`, every scope the library
-knows is requested (`ouraring login --help` lists them). A scope name the CLI
-does not know is requested as it is, with a warning.
-`--port` listens on another port than the redirect URI's (for port
-forwarding); `--timeout` (default 300 seconds) bounds the wait.
+redirect on `127.0.0.1` at the redirect URI's port and path. The tokens go to
+`tokens.json` beside `client.env` (mode 0600) and are
+refreshed by the other commands when they expire. Without `--scopes`, every
+scope the CLI knows is requested (`ouraring login --help` lists them),
+including `stress` and `ring_configuration`, which Oura's spec does not list
+but production needs for `daily_resilience`, `ring_configuration` and
+`ring_battery_level`. A scope name the CLI does not know is requested as it
+is, with a warning. `--port` listens on another port than the redirect URI's
+(for port forwarding); `--timeout` (default 300 seconds) bounds the wait.
 
 The port must be free: if another program already listens on it (8765 with
-the default redirect URI), `login` fails before opening the browser. Stop that
-program, or use `--manual`.
+the default redirect URI), `login` fails before opening the browser. Stop
+that program, or use `--manual`.
 
-With `--manual`, open the printed URL anywhere, approve, and paste the address
-the browser was sent to (the page itself may fail to load). It needs no local
-port.
+**`--manual`** is for containers, remote shells and a busy port: open the
+printed URL in any browser, approve, and paste the address the browser was
+sent to (the page itself may fail to load; only its address matters). It
+needs no local port.
+
+If a command later says a scope is missing, run `ouraring login` again and
+grant it.
 
 ### `logout`
 
@@ -73,8 +112,9 @@ port.
 ouraring logout
 ```
 
-Revokes the login at Oura and deletes `tokens.json`. The file is deleted even
-if Oura cannot be reached; `logout` then says so and exits with status 1.
+Revokes the login at Oura and deletes `tokens.json` (and its `.lock` file).
+The files are deleted even if Oura cannot be reached; `logout` then says so
+and exits with status 1.
 
 ### `list`
 
@@ -86,19 +126,21 @@ ouraring list ring_configuration
 ouraring list personal_info
 ```
 
-`--since` and `--until` are days (`YYYY-MM-DD`), both included. `--until`
-defaults to today and `--since` to 7 days before `--until`.
+Prints the documents of one endpoint as JSON Lines. `--since` and `--until`
+are days (`YYYY-MM-DD`), both included. `--until` defaults to today and
+`--since` to 7 days before `--until`.
 
-- Daily collections (`daily_sleep`, `sleep`, `workout`, `vO2_max` or `vo2_max`,
-  ...) print the documents of those days. Oura's `start_date` / `end_date`
-  do not mean the same on every endpoint (production's `daily_activity` and
-  `sleep` are shifted by one day), so the request asks for one more day on
-  each side and the documents of other days are left out.
-- Time series (`heartrate`, `ring_battery_level`) cover whole days in the local
-  time zone: from the start of `--since` to the end of `--until`, requested in
-  windows of at most 30 days (Oura's limit).
-- `ring_configuration` is listed without a range; `personal_info` prints its one
-  object.
+- Daily collections (`daily_sleep`, `daily_activity`, `sleep`, `workout`,
+  `vO2_max` or `vo2_max`, ...) print the documents whose day is in the range.
+  Oura's `start_date` / `end_date` do not mean the same on every endpoint
+  (some leave out the first or the last day), so the request asks for one
+  more day on each side and the documents of other days are left out.
+- Time series (`heartrate`, `ring_battery_level`) cover whole days in the
+  local time zone: from the start of `--since` to the end of `--until`,
+  requested in windows of at most 30 days (Oura's limit). A sample on a
+  window boundary is printed once.
+- `ring_configuration` is listed without a range; `personal_info` prints its
+  one object.
 
 `ouraring list --help` lists every endpoint.
 
@@ -108,17 +150,19 @@ defaults to today and `--since` to 7 days before `--until`.
 ouraring get daily_sleep 8f9a5221-639e-4a85-81cb-4065ef23f979
 ```
 
-Prints one document of a daily collection or `ring_configuration` by its `id`.
+Prints one document of a daily collection or `ring_configuration` by its
+`id` (take it from a listed document).
 
 ### `raw`
 
 ```sh
 ouraring raw /v2/usercollection/daily_sleep start_date=2026-11-01 end_date=2026-11-07
-ouraring --sandbox raw /v2/sandbox/usercollection/daily_sleep start_date=2026-11-01
+ouraring --sandbox raw /v2/sandbox/usercollection/daily_readiness start_date=2026-11-01
 ```
 
-Sends `GET` to any path under `/v2/` with the given query parameters and prints
-the response. The path is used as given, also with `--sandbox`.
+Sends `GET` to any path under `/v2/` with the given `key=value` query
+parameters and prints the response as it is, `next_token` included. The path
+is used as given, also with `--sandbox`, and dates are not adjusted.
 
 ### `sync`
 
@@ -132,8 +176,13 @@ ouraring sync --out ~/oura --full --since 2026-11-01  # refetch from --since
 ```
 
 Keeps a local copy of your Oura data for other tools to read. Nothing is
-printed on stdout; stderr gets one line per endpoint
-(`daily_sleep: 12 fetched, 3 new, 9 updated, 245 total`) and a summary.
+printed on stdout; stderr gets one line per endpoint and a summary:
+
+```text
+ouraring: daily_sleep: 10 fetched, 10 new, 0 updated, 10 total
+ouraring: heartrate: 9 fetched, 9 new, 0 updated, 0 removed, 9 day files written
+ouraring: synced 2 endpoints into /home/me/oura
+```
 
 **Files** (directories mode 0700, files 0600):
 
@@ -168,10 +217,9 @@ it in `--endpoints` is an error. Use `ouraring list personal_info` to see it.
 - `--full` ignores what is stored and refetches from `--since`.
 - `ring_configuration` is fetched whole every run.
 - Today is always included: requests end tomorrow (series: at the start of
-  tomorrow, UTC), since the sandbox treats `end_date` as exclusive. Daily
-  collections also start a day before the first wanted day, since
-  production's `daily_activity` and `sleep` leave out the `start_date` day;
-  what comes back is stored whatever its day.
+  tomorrow, UTC). Daily collections also start a day before the first wanted
+  day, since some endpoints leave out the `start_date` day; what comes back
+  is stored whatever its day.
 - Series are requested in windows of at most 30 days, each written before the
   next is fetched; an interrupted backfill resumes where it stopped.
 
@@ -180,7 +228,7 @@ stored documents that were not fetched stay, so nothing is lost outside the
 fetched range, even with `--full`. A series day that the response covers is
 replaced by what Oura now has for that time; samples of the same day outside
 the requested time stay, and days the response says nothing about are not
-touched. A daily run against unchanged data rewrites no file.
+touched. A run against unchanged data rewrites no file.
 
 **Safety:**
 
@@ -221,12 +269,27 @@ WantedBy=timers.target
 **Reading the files:** open a file and read it to the end; files are replaced,
 never appended to or edited in place, so what you read is always one complete
 version, even while a sync runs. Do not write into the directory. For
-example, today's readiness and the lowest resting heart rate of a day:
+example, one day's readiness and that day's lowest resting heart rate:
 
 ```sh
 jq -c 'select(.day == "2026-12-05") | {day, score}' ~/oura/daily_readiness.jsonl
 jq -s 'map(select(.source == "rest") | .bpm) | min' ~/oura/heartrate/2026-12-05.jsonl
 ```
+
+## Files
+
+| File | Written by | Mode |
+| --- | --- | --- |
+| `~/.config/ouraring/client.env` | you | 0600 (a warning otherwise) |
+| `~/.config/ouraring/tokens.json` | `login`, token refresh | 0600 |
+| `~/.config/ouraring/tokens.json.lock` | token refresh | empty; a lock, so processes refresh one at a time |
+| `<out>/...` | `sync` | files 0600, directories 0700 |
+
+`$XDG_CONFIG_HOME/ouraring/` replaces `~/.config/ouraring/` when
+`XDG_CONFIG_HOME` is set. A configuration directory that `ouraring` creates
+gets mode 0700. `logout` deletes `tokens.json` and its lock. Oura's refresh tokens are single-use, so a new
+token is saved before it is used; do not copy `tokens.json` between
+machines that both run `ouraring`.
 
 ## Output
 
@@ -235,26 +298,31 @@ jq -s 'map(select(.source == "rest") | .bpm) | min' ~/oura/heartrate/2026-12-05.
   Closing the pipe early (`| head`) is not an error.
 - `get` and `raw` print one JSON document, pretty-printed when stdout is a
   terminal and compact otherwise.
-- Everything else (prompts, progress, warnings, errors) goes to stderr.
-  Errors look like `ouraring: <what happened>; <what to do>`.
-- Exit status: 0 on success, 1 on failure, 2 on invalid arguments.
-
-Tokens, the client secret and the PKCE verifier are never printed.
+- `sync` prints nothing on stdout.
+- Everything else (prompts, progress, warnings, errors) goes to stderr as
+  `ouraring: <message>`. Errors say what happened and what to do.
+- Tokens, the client secret and the PKCE verifier are never printed.
 
 ```sh
 ouraring list daily_sleep --since 2026-11-01 | jq -r '[.day, .score] | @tsv'
 ```
+
+**Exit status:** 0 on success; 1 on a failure (a request, the network, a
+missing login or scope, a file, or a `sync` in which any endpoint failed); 2
+on invalid arguments (an unknown option or endpoint, a malformed date, a
+command `--sandbox` cannot serve).
 
 ## Testing overrides
 
 These environment variables point `ouraring` at a mock server. They exist for
 this project's tests and are not meant for normal use:
 `OURARING_API_BASE_URL` (API origin), `OURARING_AUTHORIZE_URL`,
-`OURARING_TOKEN_URL`, `OURARING_REVOKE_URL` (OAuth endpoints), and
+`OURARING_TOKEN_URL`, `OURARING_REVOKE_URL` (OAuth endpoints),
 `OURARING_NO_BROWSER=1` (do not start a browser on `login`), and
 `OURARING_NOW` (an RFC 3339 instant used as the current time). They are read
 from the environment only, never from `client.env`.
 
 ## License
 
-MIT OR Apache-2.0. See the [repository](https://github.com/yoshiori/oura-rs).
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
