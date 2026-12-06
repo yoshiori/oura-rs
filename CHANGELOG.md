@@ -9,7 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-12-06
 
-Numbers as Oura spelled them in the CLI.
+Numbers as Oura spelled them in the CLI, and `DateRange` equality by days.
+
+### Migrating from 0.3
+
+- `DateRange` values that used to compare unequal may now be equal:
+  `DateRange::from(a..=b) == DateRange::from(a..c)` when `c` is the day
+  after `b`, and all empty ranges are equal. A `HashSet` or `HashMap` keyed
+  by `DateRange` keeps one entry for such ranges. Read the bounds
+  (`start_bound` / `end_bound`) if you need to tell the spellings apart.
 
 ### Added
 
@@ -22,6 +30,12 @@ Numbers as Oura spelled them in the CLI.
 
 ### Changed
 
+- `ouraring`: two `DateRange`s are equal when they contain the same days,
+  however they were written, and `Hash` agrees; before, equality compared
+  the bounds as written, so `a..=b != a..c` although both hold the same
+  days. The bounds and `Debug` still show the range as written; ranges
+  reaching `Date::MIN` or `Date::MAX` compare without panicking.
+  `DateTimeRange` keeps comparing its bounds as written, now documented.
 - `ouraring-cli`: `sync`, `list`, `get` and `raw` keep every number exactly
   as Oura spelled it (`1.10`, `1e3`, `-0.0`, integers beyond 64 bits, floats
   with 17 significant digits). 0.3 wrote them as serde_json's `Value` spells

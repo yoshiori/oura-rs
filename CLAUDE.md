@@ -309,6 +309,14 @@ Settled; do not change without a new decision:
   Oura fills a missing `start_date` / `end_date` with its own default, which
   is not the Rust range's meaning. Compile-fail doctests on `DateRange` pin
   this.
+- Range equality (decided 0.4.0): two `DateRange`s are equal iff they
+  contain the same days (`a..=b == a..b+1`; all empty ranges, reversed ones
+  included, are equal), and `Hash` hashes that normalized form (first and
+  last day, or none). The bounds and `Debug` still report the range as
+  written. `DateTimeRange` compares the bounds as written (`a..=b != a..b'`;
+  instants have no natural successor). Both rules are documented on the
+  types with doctests; `range.rs` tests every pair of small ranges, also at
+  `Date::MIN` / `Date::MAX`.
 - `EndpointInfo::day_field` stays: tools working by name need it, and
   `Document::DAY_FIELD` is the typed side of the same fact. A unit test in
   `endpoint.rs` asserts they agree for every endpoint.
