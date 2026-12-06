@@ -195,12 +195,29 @@ ouraring: synced 2 endpoints into /home/me/oura
 | `heartrate` | `<out>/heartrate/YYYY-MM-DD.jsonl` | `timestamp` + `source` | `timestamp`, then `source` |
 | `ring_battery_level` | `<out>/ring_battery_level/YYYY-MM-DD.jsonl` | `timestamp` | `timestamp` |
 
-Each line is a document exactly as Oura sent it, as compact JSON with sorted
-keys, unknown fields included. File names use Oura's spelling
-(`vO2_max.jsonl`). Series files are split by the UTC date of `timestamp`.
+Each line is a document as Oura sent it, every field and value, unknown
+fields included, written as compact JSON with sorted keys. File names use
+Oura's spelling (`vO2_max.jsonl`). Series files are split by the UTC date of `timestamp`.
 Documents without a string day field sort first. Heart-rate samples are told
 apart by `source` as well, because two measurements (say `workout` and
 `awake`) can report the same instant.
+
+**What readers can rely on** (the layout is kept stable across versions):
+
+- The files and directories in the table above, with those names.
+- One JSON document per line, newline-terminated, holding every field Oura
+  sent for it, unknown fields included; at most one line per "One line per"
+  key, sorted as "Sorted by" says. Whitespace, key order and the spelling
+  of numbers (`1.10` may be written `1.1`) within a line are not part of
+  the contract.
+- Each file is replaced atomically (see "Safety" below): a reader sees the
+  whole old file or the whole new one, never a partial write.
+- New endpoints add new `<name>.jsonl` files or `<name>/` directories, so
+  ignore names you do not know.
+- Names that start with a dot (`.ouraring-sync.lock`, temporary
+  `.<name>.<pid>.tmp` files, and possibly state files in future versions)
+  belong to `ouraring`. Readers must ignore them and must not create, edit
+  or delete them.
 
 **Never written:** `personal_info` (age, weight, height, sex, email). It
 identifies you, and the directory is meant to be read by other tools; naming

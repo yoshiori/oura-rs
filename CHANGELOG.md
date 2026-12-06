@@ -31,6 +31,12 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   corrected in a minor release even where a field's type changes, and such
   changes are listed under a "Model corrections" heading. The section also
   says what the models have been checked against.
+- `ouraring-cli`: the README's `sync` section states what readers of the
+  `--out` directory can rely on (the file table, one JSON document per line,
+  the sort order, atomic replacement), that new endpoints add new files or
+  directories, and that names starting with a dot belong to `ouraring` (the
+  lock, temporary files, and possibly state files in a later version) and
+  must be ignored.
 
 ### Changed
 
