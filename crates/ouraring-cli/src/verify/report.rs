@@ -70,10 +70,31 @@ pub struct Findings {
     pub decoded: u64,
     pub decode_failures: Vec<DecodeFailure>,
     pub unknown_fields: Vec<UnknownField>,
+    /// Fields outside the spec that Oura is known to send
+    /// ([`KNOWN_BEYOND_SPEC`]); they land in `extra()` as well, but are
+    /// expected, so they do not fail the verdict.
+    pub known_fields: Vec<KnownField>,
     pub unknown_enum_values: Vec<UnknownEnum>,
     /// Every JSON path seen, with how often it was set.
     pub fields: Vec<FieldReport>,
 }
+
+/// Fields that spec 1.43 does not list but Oura sends, by endpoint and
+/// top-level path, with the evidence. The models keep them in `extra()`
+/// (the CLAUDE.md rule: no field without the spec), so verify reports them
+/// apart from the unknown fields instead of failing every real run.
+pub const KNOWN_BEYOND_SPEC: &[(&str, &str, &str)] = &[
+    (
+        "heartrate",
+        "producer_timestamp",
+        "sandbox (null, 2026-12-05) and production (2026-12-06)",
+    ),
+    (
+        "ring_battery_level",
+        "producer_timestamp",
+        "sandbox (null, 2026-12-05)",
+    ),
+];
 
 impl Findings {
     pub fn disagrees(&self) -> bool {
@@ -81,6 +102,43 @@ impl Findings {
             || !self.unknown_fields.is_empty()
             || !self.unknown_enum_values.is_empty()
     }
+
+    /// Moves the fields of [`KNOWN_BEYOND_SPEC`] for `endpoint` from
+    /// `unknown_fields` to `known_fields`.
+    pub fn set_aside_known_fields(&mut self, endpoint: &str) {
+        let (known, unknown): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unknown_fields)
+            .into_iter()
+            .partition(|field| known_evidence(endpoint, &field.path).is_some());
+        self.unknown_fields = unknown;
+        self.known_fields = known
+            .into_iter()
+            .filter_map(|field| {
+                Some(KnownField {
+                    evidence: known_evidence(endpoint, &field.path)?,
+                    path: field.path,
+                    types: field.types,
+                    count: field.count,
+                })
+            })
+            .collect();
+    }
+}
+
+fn known_evidence(endpoint: &str, path: &SafePath) -> Option<&'static str> {
+    let path = path.to_string();
+    KNOWN_BEYOND_SPEC
+        .iter()
+        .find(|(name, field, _)| *name == endpoint && *field == path)
+        .map(|(_, _, evidence)| *evidence)
+}
+
+/// A field of [`KNOWN_BEYOND_SPEC`] that was seen.
+#[derive(Debug, Serialize)]
+pub struct KnownField {
+    pub path: SafePath,
+    pub types: BTreeMap<JsonType, u64>,
+    pub count: u64,
+    pub evidence: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -828,6 +886,16 @@ fn write_endpoint(out: &mut String, e: &EndpointReport) -> fmt::Result {
             out,
             "  - unknown {} value at `{}`: {} (×{})",
             value.enum_type, value.path, value.value, value.count
+        )?;
+    }
+    for field in &f.known_fields {
+        writeln!(
+            out,
+            "  - known field outside the spec `{}` ({}), in {} (seen before: {})",
+            field.path,
+            types(&field.types),
+            plural(field.count, "document", "documents"),
+            field.evidence
         )?;
     }
     Ok(())

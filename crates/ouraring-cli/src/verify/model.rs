@@ -407,6 +407,24 @@ mod tests {
         }
     }
 
+    /// A known field that a spec bump adds must leave the list (and become a
+    /// model field), so that verify reports it as what it then is.
+    #[test]
+    fn known_fields_beyond_the_spec_are_not_in_the_spec() {
+        let spec = load_spec();
+        for (endpoint, field, _) in super::super::report::KNOWN_BEYOND_SPEC {
+            assert!(
+                ouraring::ENDPOINTS.iter().any(|e| e.name == *endpoint),
+                "{endpoint}"
+            );
+            let schema = &spec["components"]["schemas"][document_schema(&spec, endpoint)];
+            assert!(
+                schema["properties"].get(*field).is_none(),
+                "{endpoint}.{field} is in the spec now; remove it from KNOWN_BEYOND_SPEC"
+            );
+        }
+    }
+
     #[test]
     fn the_walk_reaches_every_object_and_enum() {
         let spec = load_spec();

@@ -586,12 +586,13 @@ const LOOSER_THAN_SPEC: &[(&str, &str, &str)] = &[
     (
         "PublicHeartRateRow",
         "timestamp_unix",
-        "the sandbox omits it (2026-12-05); to be settled against real data",
+        "the sandbox omits it (2026-12-05), and so does production: absent from all 241,059 \
+         samples of one account (2026-12-06)",
     ),
     (
         "PublicRingBatteryLevelRow",
         "timestamp_unix",
-        "the sandbox omits it (2026-12-05); to be settled against real data",
+        "the sandbox omits it (2026-12-05), as production does for heartrate (2026-12-06)",
     ),
 ];
 

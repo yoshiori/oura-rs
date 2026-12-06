@@ -277,7 +277,6 @@ async fn unknown_fields_are_reported_with_their_types() {
     let setup = Setup::new().await;
     let mut odd = sample("2026-11-01T00:00:00+00:00");
     odd["new_thing"] = json!({"CANARY": "CANARY value"});
-    odd["producer_timestamp"] = Value::Null;
     let mut other = sample("2026-11-01T00:05:00+00:00");
     other["new_thing"] = json!("CANARY text");
     setup.list("heartrate", vec![odd, other]).await;
@@ -289,11 +288,48 @@ async fn unknown_fields_are_reported_with_their_types() {
         &output,
         "  - unknown field `new_thing` (string ×1, object ×1), in 2 documents",
     );
+    output.assert_no_secrets(&["CANARY"]);
+}
+
+/// `producer_timestamp` is outside spec 1.43, but Oura is known to send it:
+/// it gets its own line and does not fail the verdict.
+#[tokio::test]
+async fn known_fields_outside_the_spec_do_not_fail_the_verdict() {
+    let setup = Setup::new().await;
+    let mut with_producer = sample("2026-11-01T00:00:00+00:00");
+    with_producer["producer_timestamp"] = Value::Null;
+    let mut set = sample("2026-11-01T00:05:00+00:00");
+    set["producer_timestamp"] = json!("2026-11-01T00:05:03+00:00");
+    setup.list("heartrate", vec![with_producer, set]).await;
+
+    let output = setup.verify("heartrate");
+
+    output.assert_success();
+    assert_line(
+        &output,
+        "  - known field outside the spec `producer_timestamp` (null ×1, string ×1), in 2 \
+         documents (seen before: sandbox (null, 2026-12-05) and production (2026-12-06))",
+    );
+    assert!(!output.stdout.contains("unknown field `"), "{output:#?}");
+    let report = setup.report();
+    assert_eq!(
+        report["endpoints"][0]["known_fields"][0]["path"],
+        "producer_timestamp"
+    );
+    assert_eq!(report["endpoints"][0]["unknown_fields"], json!([]));
+
+    // The same field on an endpoint where it is not known is unknown.
+    let setup = Setup::new().await;
+    let mut document = daily_sleep("a", "2026-11-01");
+    document["producer_timestamp"] = Value::Null;
+    setup.list("daily_sleep", vec![document.clone()]).await;
+    setup.get("daily_sleep", document).await;
+    let output = setup.verify("daily_sleep");
+    assert_eq!(output.code(), Some(1), "{output:#?}");
     assert_line(
         &output,
         "  - unknown field `producer_timestamp` (null ×1), in 1 document",
     );
-    output.assert_no_secrets(&["CANARY"]);
 }
 
 #[tokio::test]
@@ -974,8 +1010,11 @@ fn sandbox_verify() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     println!("{stdout}");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stdout.contains("unknown field `producer_timestamp` (null"));
+    // Its only deviations are known (producer_timestamp) or accepted by the
+    // models (no timestamp_unix), and the get-by-ID failures are probes.
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout.contains("Verdict: MATCH"));
+    assert!(stdout.contains("known field outside the spec `producer_timestamp` (null"));
     assert!(stdout.contains("- heartrate: timestamp_unix set in 0 of"));
     assert!(stdout.contains("failed: HTTP 500"));
     assert!(stdout.contains("- personal_info: not in the sandbox, not checked"));

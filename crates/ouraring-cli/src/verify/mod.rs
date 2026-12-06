@@ -368,13 +368,15 @@ async fn check_endpoint(
             Err(Some(error)) => Status::Failed { error },
         }
     };
+    let mut findings = scan.tally.map(Tally::finish).unwrap_or_default();
+    findings.set_aside_known_fields(endpoint.name);
     EndpointReport {
         endpoint: endpoint.name,
         status,
         requests: fetcher.requests - before,
         pages: scan.pages,
         pages_with_next_token: scan.pages_with_next_token,
-        findings: scan.tally.map(Tally::finish).unwrap_or_default(),
+        findings,
     }
 }
 

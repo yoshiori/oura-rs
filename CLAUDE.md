@@ -398,6 +398,10 @@ field name prints as `<key>`.
   `decode failure at <path>: <category>` (a required field missing or null, a
   type mismatch, an unparseable date), `unknown field <path> (<types>)` (landed
   in `extra()`), `unknown <Enum> value at <path>` (landed in `Unknown`).
+  Fields in `report::KNOWN_BEYOND_SPEC` (endpoint, field, evidence; so far
+  `producer_timestamp` of `heartrate` and `ring_battery_level`) print as
+  `known field outside the spec` instead and do not fail the verdict; a unit
+  test fails once the spec lists one of them.
 - **Probes**: `end_date` per daily collection (inclusive, exclusive, or
   shifted by one day, as production's `daily_activity` and `sleep` are; on
   a day whose next day has data when there is one), `end_datetime`

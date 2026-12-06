@@ -78,6 +78,14 @@ until its first release.
   `From<RangeInclusive<Timestamp>>`, `DateTimeRange::new_inclusive`,
   `end_included()` and `RangeBounds<Timestamp>`; its end is requested one
   second late. The sealed `Sample` trait has `fn timestamp(&self) -> Timestamp`.
+- `ouraring`: the docs of `HeartRate::timestamp_unix` and
+  `RingBatteryLevel::timestamp_unix` say Oura omits them (production: none of
+  one account's 241,059 heart rate samples had it), so they stay optional;
+  `HeartRate` and `RingBatteryLevel` say that the `producer_timestamp` Oura
+  sends outside the spec is in `extra()`.
+- `ouraring-cli`: `verify` reports `producer_timestamp` on `heartrate` and
+  `ring_battery_level` as a "known field outside the spec", with its
+  evidence, instead of an unknown field that fails the verdict.
 - `ouraring-cli`: `list` of a series prints, and `sync` stores and counts, a
   sample on a 30-day window boundary once.
 - `ouraring-cli`: `list --since A --until B` of a daily collection prints the
