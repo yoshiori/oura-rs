@@ -18,6 +18,7 @@ use std::path::Path;
 use ouraring::{Client, DateTimeRange, ENDPOINTS, EndpointKind};
 
 use crate::error::CliError;
+use crate::json::Json;
 use crate::plan::usercollection_path;
 use merge::{Buckets, Document, DocumentCounts, Sample};
 use plan::{Fetch, Options, Stored, SyncKind, Target, Today};
@@ -256,7 +257,7 @@ async fn sync_documents(
 ) -> Result<Summary, CliError> {
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let mut fetched = Vec::new();
-    let mut pages = client.raw().list(path, &query);
+    let mut pages = client.raw().list_as::<Json>(path, &query);
     while let Some(page) = pages.next_page().await? {
         for item in page.into_items() {
             fetched.push(
@@ -293,7 +294,7 @@ async fn sync_samples(
         let owned = crate::plan::window_query(window);
         let query: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut buckets = Buckets::default();
-        let mut pages = client.raw().list(path, &query);
+        let mut pages = client.raw().list_as::<Json>(path, &query);
         while let Some(page) = pages.next_page().await? {
             for item in page.into_items() {
                 let sample = Sample::from_fetched(&item, keyed)

@@ -31,10 +31,15 @@
 //!
 //! # What has been verified
 //!
-//! No subscription has been created against Oura's production API with this
-//! crate yet (that needs a public HTTPS callback). Observed (2026-12-05):
-//! a request without credentials is answered HTTP 401 with a `{"detail"}`
-//! body. Taken from Oura's spec 1.43 only, not yet observed:
+//! This module is implemented from Oura's spec 1.43 and has never been
+//! called against the production API: the requests, the status codes and
+//! [`Subscription`] are unverified. Corrections follow the model-correction
+//! policy of the crate's [Stability](crate#stability) section.
+//!
+//! No subscription has been created yet (that needs a public HTTPS callback).
+//! The one production observation (2026-12-05, a request without
+//! credentials, not through this crate): HTTP 401 with a `{"detail"}` body.
+//! Taken from Oura's spec 1.43 only, not yet observed:
 //!
 //! - the status codes of each call (201 for create, 204 for delete, the
 //!   others 200) and the response shapes, [`Subscription`] included;

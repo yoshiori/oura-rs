@@ -1,3 +1,4 @@
+use std::hash::{Hash, Hasher};
 use std::ops::{Bound, Range, RangeBounds, RangeInclusive};
 
 use jiff::{SignedDuration, Timestamp, civil::Date};
@@ -68,7 +69,34 @@ pub(crate) const MAX_SERIES_WINDOW: SignedDuration = SignedDuration::from_hours(
 /// use ouraring::{DateRange, jiff::civil::date};
 /// let until = DateRange::from(..=date(2026, 11, 7));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// # Equality
+///
+/// Two `DateRange`s are equal when they contain exactly the same days,
+/// however they were written: `a..=b` equals `a..c` when `c` is the day
+/// after `b`, and every empty range equals every other, reversed ones
+/// (`b..a`) included. [`Hash`] agrees with this. The bounds
+/// ([`start_bound`](RangeBounds::start_bound) /
+/// [`end_bound`](RangeBounds::end_bound)) and `Debug` still show the range
+/// as it was written. A range that includes [`Date::MAX`] equals no range
+/// that excludes its end, since the day after `Date::MAX` cannot be written.
+///
+/// ```
+/// use std::ops::{Bound, RangeBounds as _};
+/// use ouraring::DateRange;
+/// use ouraring::jiff::civil::date;
+///
+/// let (nov1, nov7, nov8) = (date(2026, 11, 1), date(2026, 11, 7), date(2026, 11, 8));
+/// let closed = DateRange::from(nov1..=nov7);
+/// let half_open = DateRange::from(nov1..nov8);
+/// assert_eq!(closed, half_open);
+/// assert_eq!(closed.end_bound(), Bound::Included(&nov7));
+/// assert_eq!(half_open.end_bound(), Bound::Excluded(&nov8));
+///
+/// assert_eq!(DateRange::new(nov1, nov1), DateRange::from(nov8..=nov1)); // both empty
+/// assert_ne!(DateRange::from(nov1..=nov1), DateRange::new(nov1, nov1));
+/// ```
+#[derive(Debug, Clone, Copy)]
 pub struct DateRange {
     start: Date,
     end: Date,
@@ -99,24 +127,41 @@ impl DateRange {
     /// each side; `None` if the range holds no day, so nothing needs to be
     /// requested.
     pub(crate) fn widened_query(&self) -> Result<Option<Vec<(String, String)>>> {
-        let first = self.start;
-        let last = if self.end_included {
-            self.end
-        } else {
-            match self.end.yesterday() {
-                Ok(previous) => previous,
-                Err(_) => return Ok(None),
-            }
-        };
-        if first > last {
+        let Some((first, last)) = self.days() else {
             return Ok(None);
-        }
+        };
         let start = first.yesterday().map_err(|_| out_of_range(first))?;
         let end = last.tomorrow().map_err(|_| out_of_range(last))?;
         Ok(Some(vec![
             ("start_date".to_owned(), start.to_string()),
             ("end_date".to_owned(), end.to_string()),
         ]))
+    }
+
+    /// The first and the last day in the range, or `None` if it holds no
+    /// day: the form that equality and hashing compare.
+    fn days(&self) -> Option<(Date, Date)> {
+        let last = if self.end_included {
+            self.end
+        } else {
+            // Nothing is before `Date::MIN`, so `..Date::MIN` holds no day.
+            self.end.yesterday().ok()?
+        };
+        (self.start <= last).then_some((self.start, last))
+    }
+}
+
+impl PartialEq for DateRange {
+    fn eq(&self, other: &Self) -> bool {
+        self.days() == other.days()
+    }
+}
+
+impl Eq for DateRange {}
+
+impl Hash for DateRange {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.days().hash(state);
     }
 }
 
@@ -188,6 +233,28 @@ impl From<RangeInclusive<Date>> for DateRange {
 /// let b: Timestamp = "2026-11-02T00:00:00Z".parse()?;
 /// assert!(!DateTimeRange::from(a..b).contains(&b));
 /// assert!(DateTimeRange::from(a..=b).contains(&b));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Equality
+///
+/// Unlike [`DateRange`], equality and [`Hash`] compare the bounds as
+/// written: start, end, and whether the end is included. Instants have no
+/// natural "next one" the way days do (Oura's are seconds, jiff's
+/// nanoseconds), so `a..=b` and `a..c` stay different descriptions even when
+/// no sample could tell them apart, and two empty ranges are equal only if
+/// written alike.
+///
+/// ```
+/// use ouraring::DateTimeRange;
+/// use ouraring::jiff::{SignedDuration, Timestamp};
+///
+/// let a: Timestamp = "2026-11-01T00:00:00Z".parse()?;
+/// let b: Timestamp = "2026-11-02T00:00:00Z".parse()?;
+/// let c = b.checked_add(SignedDuration::from_secs(1))?;
+/// assert_eq!(DateTimeRange::from(a..b), DateTimeRange::new(a, b));
+/// assert_ne!(DateTimeRange::from(a..=b), DateTimeRange::from(a..c));
+/// assert_ne!(DateTimeRange::new(a, a), DateTimeRange::new(b, b));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -357,7 +424,9 @@ fn split_windows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::ToSpan as _;
     use jiff::civil::date;
+    use std::hash::{DefaultHasher, Hash, Hasher};
 
     fn ts(s: &str) -> Timestamp {
         s.parse().unwrap()
@@ -579,6 +648,100 @@ mod tests {
         assert_eq!(widened(b..a), None);
         assert_eq!(widened(Date::MIN..Date::MIN), None);
         assert_eq!(widened(Date::MAX..Date::MAX), None);
+    }
+
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Every range with both ends among the 7 days from `base`, written
+    /// both ways.
+    fn small_ranges(base: Date) -> Vec<DateRange> {
+        let days: Vec<Date> = (0..7)
+            .filter_map(|n| base.checked_add(n.days()).ok())
+            .collect();
+        let mut ranges = Vec::new();
+        for &start in &days {
+            for &end in &days {
+                ranges.push(DateRange::new(start, end));
+                ranges.push(DateRange::inclusive(start, end));
+            }
+        }
+        ranges
+    }
+
+    /// For every pair of small ranges, near the middle of the calendar and
+    /// at both of its edges: equal exactly when they contain the same days
+    /// (checked day by day over a window a day wider on each side), and
+    /// equal ranges hash alike.
+    #[test]
+    fn date_ranges_are_equal_exactly_when_they_contain_the_same_days() {
+        for base in [
+            date(2026, 11, 1),
+            Date::MIN,
+            Date::MAX.checked_sub(6.days()).unwrap(),
+        ] {
+            let window: Vec<Date> = (-1..8)
+                .filter_map(|n| base.checked_add(n.days()).ok())
+                .collect();
+            let ranges = small_ranges(base);
+            let members = |range: &DateRange| -> Vec<Date> {
+                window
+                    .iter()
+                    .copied()
+                    .filter(|day| range.contains(day))
+                    .collect()
+            };
+            for r1 in &ranges {
+                for r2 in &ranges {
+                    assert_eq!(r1 == r2, members(r1) == members(r2), "{r1:?} vs {r2:?}");
+                    if r1 == r2 {
+                        assert_eq!(hash_of(r1), hash_of(r2), "{r1:?} vs {r2:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equal_date_ranges_still_report_what_was_written() {
+        let a = date(2026, 11, 1);
+        let b = date(2026, 11, 7);
+        let closed = DateRange::from(a..=b);
+        let half_open = DateRange::from(a..b.tomorrow().unwrap());
+        assert_eq!(closed, half_open);
+        assert_eq!(closed.end_bound(), Bound::Included(&b));
+        assert_eq!(half_open.end_bound(), Bound::Excluded(&date(2026, 11, 8)));
+        assert_eq!(
+            format!("{closed:?}"),
+            "DateRange { start: 2026-11-01, end: 2026-11-07, end_included: true }"
+        );
+        // Every empty range is equal to every other, reversed ones too.
+        let empties = [
+            DateRange::new(a, a),
+            DateRange::new(b, a),
+            DateRange::from(b..=a),
+            DateRange::new(Date::MIN, Date::MIN),
+            DateRange::new(Date::MAX, Date::MAX),
+        ];
+        for e1 in &empties {
+            for e2 in &empties {
+                assert_eq!(e1, e2);
+                assert_eq!(hash_of(e1), hash_of(e2));
+            }
+            assert_ne!(e1, &DateRange::from(a..=a));
+        }
+        // The last day can only be included, never excluded: no panic, and
+        // equal to nothing that leaves it out.
+        let to_max = DateRange::from(a..=Date::MAX);
+        assert_eq!(to_max, DateRange::from(a..=Date::MAX));
+        assert_ne!(to_max, DateRange::new(a, Date::MAX));
+        assert_eq!(
+            DateRange::from(Date::MIN..=Date::MIN),
+            DateRange::new(Date::MIN, Date::MIN.tomorrow().unwrap())
+        );
     }
 
     #[test]

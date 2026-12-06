@@ -7,8 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+Numbers as Oura spelled them in the CLI, and `DateRange` equality by days.
+
+### Migrating from 0.3
+
+- `DateRange` values that used to compare unequal may now be equal:
+  `DateRange::from(a..=b) == DateRange::from(a..c)` when `c` is the day
+  after `b`, and all empty ranges are equal. A `HashSet` or `HashMap` keyed
+  by `DateRange` keeps one entry for such ranges. Read the bounds
+  (`start_bound` / `end_bound`) if you need to tell the spellings apart.
+
+### Added
+
+- `ouraring`: `Raw::get_as` and `Raw::list_as` decode a response (or each
+  element of `data`) into any `DeserializeOwned` type instead of
+  `serde_json::Value`, with the same path rules, errors and paging as
+  `get` / `list`. With serde_json's `RawValue` (its `raw_value` feature,
+  enabled by the caller) this keeps the body's text, numbers included.
+  The library enables no new serde_json feature.
+
 ### Changed
 
+- `ouraring`: two `DateRange`s are equal when they contain the same days,
+  however they were written, and `Hash` agrees; before, equality compared
+  the bounds as written, so `a..=b != a..c` although both hold the same
+  days. The bounds and `Debug` still show the range as written; ranges
+  reaching `Date::MIN` or `Date::MAX` compare without panicking.
+  `DateTimeRange` keeps comparing its bounds as written, now documented.
+- `ouraring`: the crate docs' Stability section, the `webhook` module docs
+  and both READMEs say in the same words that webhooks are implemented from
+  Oura's spec 1.43, have never been called against the production API, and
+  are corrected under the model-correction policy. No code change.
+- `ouraring-cli`: `sync`, `list`, `get` and `raw` keep every number exactly
+  as Oura spelled it (`1.10`, `1e3`, `-0.0`, integers beyond 64 bits, floats
+  with 17 significant digits). 0.3 wrote them as serde_json's `Value` spells
+  them, so `1.10` became `1.1`, `1e3` became `1000.0`, and a long float
+  could change in its last digit. Object keys are still sorted and lines
+  compact, so for any other document the output is byte for byte what 0.3
+  wrote. The README's `sync` contract now promises exact values.
+- `ouraring-cli`: files written by 0.3 stay valid. A refetched document
+  whose stored number spelling differs from Oura's is replaced by Oura's
+  spelling once (counted as updated); a document whose spelling agrees
+  causes no rewrite, and lines that are not refetched are not touched.
+  `sync --full --since <first day>` corrects every stored line.
 - `ouraring`: `oauth::parse_redirect` also accepts a redirect copied
   without its start up to and including `code=` (`<code>&state=...`), as
   copying from the address bar can produce; a real login with the sibling
@@ -340,7 +383,8 @@ response fails with `Error::Decode`.
   - `challenge_response` for the callback URL's verification request.
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
 
-[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/yoshiori/oura-rs/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/yoshiori/oura-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/yoshiori/oura-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yoshiori/oura-rs/releases/tag/v0.1.0

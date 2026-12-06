@@ -935,6 +935,144 @@ async fn a_missing_scope_fails_only_its_endpoint() {
     assert!(setup.file("daily_sleep.jsonl").exists());
 }
 
+/// A response body written by hand, so that its numbers reach the CLI
+/// spelled exactly as here (`json!` would normalize them).
+fn ok_text(data: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(
+        format!("{{\"data\": {data}, \"next_token\": null}}"),
+        "application/json",
+    )
+}
+
+/// Numbers that `serde_json::Value` would write differently: a trailing
+/// zero, a float that only round-trips with every digit, an exponent, a
+/// negative zero, an integer beyond `u64`, and 17-digit floats (one is the
+/// f64 closest to 0.1, so it would come back as `0.1`).
+const ODD_NUMBERS: &str = "\"n1\": 1.10, \"n2\": 0.30000000000000004, \"n3\": 1e3, \"n4\": -0.0, \
+     \"n5\": 98765432109876543210, \"n6\": 0.10000000000000001, \"n7\": [1.2345678901234567, 1E+2]";
+/// [`ODD_NUMBERS`] as a stored line has them: every token as sent, keys sorted.
+const ODD_NUMBERS_STORED: &str = "\"n1\":1.10,\"n2\":0.30000000000000004,\"n3\":1e3,\"n4\":-0.0,\
+     \"n5\":98765432109876543210,\"n6\":0.10000000000000001,\"n7\":[1.2345678901234567,1E+2]";
+
+#[tokio::test]
+async fn numbers_are_stored_as_oura_spelled_them_and_a_rerun_changes_nothing() {
+    let setup = Setup::new().await;
+    let mount = || async {
+        Mock::given(method("GET"))
+            .and(path(format!("{PREFIX}/daily_sleep")))
+            .respond_with(ok_text(&format!(
+                "[{{\"id\": \"s1\", \"day\": \"2026-12-01\", {ODD_NUMBERS}}}]"
+            )))
+            .mount(&setup.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{PREFIX}/heartrate")))
+            .respond_with(ok_text(&format!(
+                "[{{\"timestamp\": \"2026-12-01T10:00:00+00:00\", \"source\": \"awake\", \
+                 \"bpm\": 60.50, {ODD_NUMBERS}}}]"
+            )))
+            .mount(&setup.server)
+            .await;
+    };
+    mount().await;
+
+    setup
+        .sync(&[
+            "--since",
+            "2026-12-01",
+            "--endpoints",
+            "daily_sleep,heartrate",
+        ])
+        .assert_success();
+
+    assert_eq!(
+        setup.read("daily_sleep.jsonl"),
+        format!("{{\"day\":\"2026-12-01\",\"id\":\"s1\",{ODD_NUMBERS_STORED}}}\n")
+    );
+    assert_eq!(
+        setup.read("heartrate/2026-12-01.jsonl"),
+        format!(
+            "{{\"bpm\":60.50,{ODD_NUMBERS_STORED},\"source\":\"awake\",\
+             \"timestamp\":\"2026-12-01T10:00:00+00:00\"}}\n"
+        )
+    );
+
+    // The same numbers again: nothing is updated or rewritten.
+    let before = setup.snapshot();
+    let files = ["daily_sleep.jsonl", "heartrate/2026-12-01.jsonl"];
+    let inodes_before: Vec<u64> = files.iter().map(|f| inode(&setup.file(f))).collect();
+    setup.server.reset().await;
+    mount().await;
+
+    let output = setup.sync(&["--endpoints", "daily_sleep,heartrate"]);
+
+    output.assert_success();
+    assert!(
+        output
+            .stderr
+            .contains("daily_sleep: 1 fetched, 0 new, 0 updated, 1 total"),
+        "{output:#?}"
+    );
+    assert!(
+        output
+            .stderr
+            .contains("heartrate: 1 fetched, 0 new, 0 updated, 0 removed, 0 day files written"),
+        "{output:#?}"
+    );
+    assert_eq!(setup.snapshot(), before);
+    let inodes_after: Vec<u64> = files.iter().map(|f| inode(&setup.file(f))).collect();
+    assert_eq!(inodes_after, inodes_before);
+}
+
+/// ouraring 0.3 wrote numbers as `serde_json::Value` spells them. Such a
+/// file still merges: a refetched document whose spelling differs is
+/// replaced by Oura's spelling (once), one whose spelling agrees is left
+/// alone, and lines that were not refetched stay byte for byte.
+#[tokio::test]
+async fn a_file_written_by_0_3_still_merges_and_takes_oura_spelling_once() {
+    let setup = Setup::new().await;
+    let old_file = "{\"day\":\"2026-10-01\",\"id\":\"old\",\"x\":1.0}\n\
+                    {\"a\":1.1,\"day\":\"2026-12-01\",\"id\":\"s1\"}\n\
+                    {\"a\":1.5,\"day\":\"2026-12-02\",\"id\":\"s2\"}\n";
+    setup.write("daily_sleep.jsonl", old_file);
+    Mock::given(method("GET"))
+        .and(path(format!("{PREFIX}/daily_sleep")))
+        .respond_with(ok_text(
+            "[{\"id\": \"s1\", \"day\": \"2026-12-01\", \"a\": 1.10}, \
+              {\"id\": \"s2\", \"day\": \"2026-12-02\", \"a\": 1.5}]",
+        ))
+        .mount(&setup.server)
+        .await;
+
+    let output = setup.sync(&["--endpoints", "daily_sleep"]);
+
+    output.assert_success();
+    assert!(
+        output
+            .stderr
+            .contains("daily_sleep: 2 fetched, 0 new, 1 updated, 3 total"),
+        "{output:#?}"
+    );
+    assert_eq!(
+        setup.read("daily_sleep.jsonl"),
+        "{\"day\":\"2026-10-01\",\"id\":\"old\",\"x\":1.0}\n\
+         {\"a\":1.10,\"day\":\"2026-12-01\",\"id\":\"s1\"}\n\
+         {\"a\":1.5,\"day\":\"2026-12-02\",\"id\":\"s2\"}\n"
+    );
+
+    // The next run finds Oura's spelling stored and writes nothing.
+    let inode_before = inode(&setup.file("daily_sleep.jsonl"));
+    let output = setup.sync(&["--endpoints", "daily_sleep"]);
+    output.assert_success();
+    assert!(
+        output
+            .stderr
+            .contains("daily_sleep: 2 fetched, 0 new, 0 updated, 3 total"),
+        "{output:#?}"
+    );
+    assert_eq!(inode(&setup.file("daily_sleep.jsonl")), inode_before);
+}
+
 #[tokio::test]
 async fn sandbox_sync_uses_the_sandbox_paths() {
     let setup = Setup::new().await;

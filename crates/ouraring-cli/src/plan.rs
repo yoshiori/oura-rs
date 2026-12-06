@@ -9,6 +9,7 @@ use jiff::{Timestamp, ToSpan as _};
 use ouraring::{DateTimeRange, ENDPOINTS, EndpointInfo, EndpointKind};
 
 use crate::error::CliError;
+use crate::json::Json;
 
 pub type Query = Vec<(String, String)>;
 
@@ -108,7 +109,7 @@ pub enum Keep {
 }
 
 impl Keep {
-    pub fn keeps(&self, item: &serde_json::Value) -> bool {
+    pub fn keeps(&self, item: &Json) -> bool {
         match *self {
             Self::All => true,
             Self::Days {
@@ -117,7 +118,7 @@ impl Keep {
                 until,
             } => match item
                 .get(field)
-                .and_then(serde_json::Value::as_str)
+                .and_then(Json::as_str)
                 .and_then(|day| day.parse::<Date>().ok())
             {
                 Some(day) => (since..=until).contains(&day),
@@ -125,7 +126,7 @@ impl Keep {
             },
             Self::Window(window) => match item
                 .get("timestamp")
-                .and_then(serde_json::Value::as_str)
+                .and_then(Json::as_str)
                 .and_then(|at| at.parse::<Timestamp>().ok())
             {
                 Some(at) => window.contains(&at),
@@ -381,6 +382,10 @@ mod tests {
 
     const TODAY: Date = date(2026, 12, 5);
 
+    fn json_of(value: serde_json::Value) -> Json {
+        Json::parse(&value.to_string()).unwrap()
+    }
+
     fn q(pairs: &[(&str, &str)]) -> Query {
         pairs
             .iter()
@@ -491,17 +496,17 @@ mod tests {
                 until: date(2026, 11, 2)
             }
         );
-        assert!(!keep.keeps(&json!({"start_day": "2026-10-31"})));
-        assert!(keep.keeps(&json!({"start_day": "2026-11-01"})));
-        assert!(keep.keeps(&json!({"start_day": "2026-11-02"})));
-        assert!(!keep.keeps(&json!({"start_day": "2026-11-03"})));
+        assert!(!keep.keeps(&json_of(json!({"start_day": "2026-10-31"}))));
+        assert!(keep.keeps(&json_of(json!({"start_day": "2026-11-01"}))));
+        assert!(keep.keeps(&json_of(json!({"start_day": "2026-11-02"}))));
+        assert!(!keep.keeps(&json_of(json!({"start_day": "2026-11-03"}))));
         // `day` is not this endpoint's day field.
-        assert!(keep.keeps(&json!({"day": "2026-10-31"})));
+        assert!(keep.keeps(&json_of(json!({"day": "2026-10-31"}))));
         // Documents that cannot be placed are kept.
-        assert!(keep.keeps(&json!({"start_day": null})));
-        assert!(keep.keeps(&json!({"start_day": "soon"})));
-        assert!(keep.keeps(&json!({"start_day": 20261031})));
-        assert!(Keep::All.keeps(&json!({"day": "1999-01-01"})));
+        assert!(keep.keeps(&json_of(json!({"start_day": null}))));
+        assert!(keep.keeps(&json_of(json!({"start_day": "soon"}))));
+        assert!(keep.keeps(&json_of(json!({"start_day": 20261031}))));
+        assert!(Keep::All.keeps(&json_of(json!({"day": "1999-01-01"}))));
     }
 
     #[test]
@@ -653,15 +658,15 @@ mod tests {
     #[test]
     fn a_window_keeps_its_own_samples_only() {
         let keep = window_request("2026-01-01T00:00:00Z", "2026-01-31T00:00:00Z").keep;
-        assert!(keep.keeps(&json!({"timestamp": "2026-01-01T00:00:00Z"})));
-        assert!(keep.keeps(&json!({"timestamp": "2026-01-30T23:59:59+00:00"})));
+        assert!(keep.keeps(&json_of(json!({"timestamp": "2026-01-01T00:00:00Z"}))));
+        assert!(keep.keeps(&json_of(json!({"timestamp": "2026-01-30T23:59:59+00:00"}))));
         // The next window's first instant, which Oura returns here too.
-        assert!(!keep.keeps(&json!({"timestamp": "2026-01-31T00:00:00Z"})));
-        assert!(!keep.keeps(&json!({"timestamp": "2026-01-31T09:00:00+09:00"})));
-        assert!(!keep.keeps(&json!({"timestamp": "2025-12-31T23:59:59Z"})));
+        assert!(!keep.keeps(&json_of(json!({"timestamp": "2026-01-31T00:00:00Z"}))));
+        assert!(!keep.keeps(&json_of(json!({"timestamp": "2026-01-31T09:00:00+09:00"}))));
+        assert!(!keep.keeps(&json_of(json!({"timestamp": "2025-12-31T23:59:59Z"}))));
         // Samples that cannot be placed are kept.
-        assert!(keep.keeps(&json!({"timestamp": null})));
-        assert!(keep.keeps(&json!({"bpm": 60})));
+        assert!(keep.keeps(&json_of(json!({"timestamp": null}))));
+        assert!(keep.keeps(&json_of(json!({"bpm": 60}))));
     }
 
     #[test]

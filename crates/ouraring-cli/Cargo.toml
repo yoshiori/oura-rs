@@ -22,9 +22,12 @@ clap = { version = "4.6.10", features = ["derive"] }
 # Default features: the CLI needs the system time zone to know what "today"
 # is and where a day starts.
 jiff = "1.1.0"
-ouraring = { version = "0.3.0", path = "../ouraring" }
+ouraring = { version = "0.4.0", path = "../ouraring" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# `raw_value` only adds `RawValue`, which `json::Json` uses to keep numbers
+# as Oura spelled them. Not `arbitrary_precision`: cargo would enable it for
+# the library too, and it changes how `Value` and its errors behave.
+serde_json = { version = "1.0.154", features = ["raw_value"] }
 serde_path_to_error = "0.1.20"
 tokio = { version = "1.54.1", features = ["rt", "net", "io-util", "time"] }
 

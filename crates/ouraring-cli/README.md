@@ -197,7 +197,8 @@ ouraring: synced 2 endpoints into /home/me/oura
 | `ring_battery_level` | `<out>/ring_battery_level/YYYY-MM-DD.jsonl` | `timestamp` | `timestamp` |
 
 Each line is a document as Oura sent it, every field and value, unknown
-fields included, written as compact JSON with sorted keys. File names use
+fields included, written as compact JSON with sorted keys. Numbers keep
+Oura's spelling exactly (`1.10` stays `1.10`, `1e3` stays `1e3`). File names use
 Oura's spelling (`vO2_max.jsonl`). Series files are split by the UTC date of `timestamp`.
 Documents without a string day field sort first. Heart-rate samples are told
 apart by `source` as well, because two measurements (say `workout` and
@@ -208,9 +209,13 @@ apart by `source` as well, because two measurements (say `workout` and
 - The files and directories in the table above, with those names.
 - One JSON document per line, newline-terminated, holding every field Oura
   sent for it, unknown fields included; at most one line per "One line per"
-  key, sorted as "Sorted by" says. Whitespace, key order and the spelling
-  of numbers (`1.10` may be written `1.1`) within a line are not part of
-  the contract.
+  key, sorted as "Sorted by" says.
+- Every value is kept exactly: strings and booleans as Oura sent them, and
+  numbers with Oura's spelling, digit for digit (`1.10`, `1e3`, `-0.0` and
+  integers beyond 64 bits are written as received, never rounded or
+  reformatted). Only the layout of a line is normalized: object keys are
+  sorted and there is no whitespace between tokens. Readers should still
+  parse lines as JSON rather than rely on key order or string escapes.
 - Each file is replaced atomically (see "Safety" below): a reader sees the
   whole old file or the whole new one, never a partial write.
 - New endpoints add new `<name>.jsonl` files or `<name>/` directories, so
@@ -248,6 +253,15 @@ fetched range, even with `--full`. A series day that the response covers is
 replaced by what Oura now has for that time; samples of the same day outside
 the requested time stay, and days the response says nothing about are not
 touched. A run against unchanged data rewrites no file.
+
+**Upgrading from 0.3:** `ouraring` 0.3 wrote numbers as its JSON library
+spells them, which can differ from Oura's (`1.10` as `1.1`, `1e3` as
+`1000.0`, and rarely the last digit of a long float). Existing files stay
+valid and lines that are not refetched stay as they are. A refetched
+document whose stored spelling differs from Oura's is replaced by Oura's
+(once; it counts as updated), and a document whose spelling already agrees
+causes no rewrite. To correct older lines too, run once with
+`--full --since <your first day>`.
 
 **Safety:**
 
@@ -317,6 +331,8 @@ machines that both run `ouraring`.
   Closing the pipe early (`| head`) is not an error.
 - `get` and `raw` print one JSON document, pretty-printed when stdout is a
   terminal and compact otherwise.
+- Every command writes values exactly as Oura sent them, numbers with
+  Oura's spelling (`1.10` stays `1.10`); object keys are sorted.
 - `sync` prints nothing on stdout.
 - Everything else (prompts, progress, warnings, errors) goes to stderr as
   `ouraring: <message>`. Errors say what happened and what to do.

@@ -381,6 +381,42 @@ impl Raw {
     /// # Ok(()) }
     /// ```
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<serde_json::Value> {
+        self.get_as(path, query).await
+    }
+
+    /// Like [`get`](Self::get), but decodes the body into `T` instead of a
+    /// [`serde_json::Value`].
+    ///
+    /// Use it for your own types, or to keep the body exactly as Oura sent
+    /// it: `Value` stores numbers as `f64` / `i64` / `u64`, so `1.10` comes
+    /// back as `1.1`, while serde_json's `RawValue` (its `raw_value`
+    /// feature, which this crate does not enable) keeps the text.
+    ///
+    /// # Errors
+    ///
+    /// As for [`get`](Self::get); [`Error::Decode`](crate::Error::Decode)
+    /// also when the body does not fit `T`.
+    ///
+    /// ```no_run
+    /// # async fn run() -> ouraring::Result<()> {
+    /// #[derive(serde::Deserialize)]
+    /// struct Info {
+    ///     age: Option<i64>,
+    /// }
+    ///
+    /// let client = ouraring::Client::sandbox();
+    /// let info: Info = client
+    ///     .raw()
+    ///     .get_as("/v2/usercollection/personal_info", &[])
+    ///     .await?;
+    /// println!("{:?}", info.age);
+    /// # Ok(()) }
+    /// ```
+    pub async fn get_as<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T> {
         validate_raw_path(path)?;
         self.client.get_json(path, &owned_query(query)).await
     }
@@ -397,6 +433,12 @@ impl Raw {
     /// documents of some days, ask for one more day on each side and keep
     /// those whose [`EndpointInfo::day_field`] is in range.
     pub fn list(&self, path: &str, query: &[(&str, &str)]) -> Pages<serde_json::Value> {
+        self.list_as(path, query)
+    }
+
+    /// Like [`list`](Self::list), but decodes each element of `data` into
+    /// `T` instead of a [`serde_json::Value`] (see [`get_as`](Self::get_as)).
+    pub fn list_as<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Pages<T> {
         match validate_raw_path(path) {
             Ok(()) => Pages::new(
                 self.client.clone(),

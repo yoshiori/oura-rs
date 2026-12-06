@@ -39,7 +39,8 @@
 //!   [`Collection`] for date collections (list by date, get by ID),
 //!   [`Series`] for datetime series (list by time range, split into 30-day
 //!   windows), [`Listing`] for collections listed without a range (list,
-//!   get by ID), and [`Raw`] for untyped JSON access to any path.
+//!   get by ID), and [`Raw`] for untyped JSON access to any path (or decoded
+//!   into your own type).
 //! - Lists are [`Pages`]: fetched lazily, following Oura's `next_token`.
 //! - Every failure is an [`Error`] whose message says what to do. HTTP 401
 //!   gives the [`TokenSource`] one chance to renew the token, except when
@@ -133,9 +134,13 @@
 //! `rest_mode_period` and no `session` documents, so
 //! [`RestModePeriod`](models::RestModePeriod) and
 //! [`Session`](models::Session) are checked against the spec and the
-//! sandbox only; [`webhook::Subscription`] is checked against the spec only,
-//! as no subscription has been created against production yet. Other
-//! accounts, rings or features may send what that account did not.
+//! sandbox only. Other accounts, rings or features may send what that
+//! account did not.
+//!
+//! Webhooks ([`webhook`]) are implemented from Oura's spec 1.43 and have
+//! never been called against the production API: the requests, the status
+//! codes and [`webhook::Subscription`] are unverified. Corrections follow
+//! the model-correction policy above.
 //!
 //! # Known limitations
 //!
@@ -250,6 +255,7 @@ mod send_sync {
         assert_send(&pages.next());
         assert_send(&client.heartrate().latest());
         assert_send(&client.raw().get("/v2", &[]));
+        assert_send(&client.raw().get_as::<serde_json::Value>("/v2", &[]));
         assert_send(&sleep.list(week).all());
         assert_send(&client.ring_configuration().get("id"));
         assert_send(&client.ring_configuration().list().all());
