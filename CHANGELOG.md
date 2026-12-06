@@ -68,7 +68,14 @@ until its first release.
   `fn day(&self) -> Date`, and `EndpointInfo` has
   `day_field: Option<&'static str>`: the field `Collection::list` filters on
   (`day`, or `start_day` for `enhanced_tag` and `rest_mode_period`).
-
+- `ouraring-cli`: `list --since A --until B` of a daily collection prints the
+  documents of days A to B on every endpoint (it asks for one more day on
+  each side and leaves out the others; a document without a day is printed).
+  `sync` starts daily collections a day earlier, so the first wanted day of
+  `daily_activity` and `sleep` is fetched too. `verify` probes `end_date` on
+  every daily collection with data, reporting a shift by one day as
+  `shifted` instead of `inconclusive`; `probes.end_date` in the JSON report is
+  now a list.
 - `ouraring-cli`: `sync` and `verify` treat a missing scope as a failure of
   that endpoint and go on with the next one; before, the 401 stopped the whole
   run as if the login were rejected. The message says which login command

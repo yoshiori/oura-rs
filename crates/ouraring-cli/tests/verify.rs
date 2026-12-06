@@ -416,8 +416,47 @@ async fn end_date_probe_tells_inclusive_from_exclusive() {
          documents (day d: yes); [d, d+1] returned 2 (day d: yes, day d+1: yes)",
     );
     assert_eq!(
-        setup.report()["probes"]["end_date"]["end_date"],
+        setup.report()["probes"]["end_date"][0]["end_date"],
         "inclusive"
+    );
+
+    // Shifted (production's daily_activity and sleep): a request returns
+    // the days after start_date through end_date.
+    let setup = Setup::new().await;
+    for (start, end, documents) in [
+        (
+            "2026-11-01",
+            "2026-11-02",
+            vec![daily_sleep("b", "2026-11-02")],
+        ),
+        ("2026-11-02", "2026-11-02", vec![]),
+        (
+            "2026-11-02",
+            "2026-11-03",
+            vec![daily_sleep("c", "2026-11-03")],
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{PREFIX}/daily_sleep")))
+            .and(query_param("start_date", start))
+            .and(query_param("end_date", end))
+            .respond_with(list_response(documents, None))
+            .mount(&setup.server)
+            .await;
+    }
+    setup
+        .get("daily_sleep", daily_sleep("b", "2026-11-02"))
+        .await;
+    let output = setup.verify("daily_sleep");
+    output.assert_success();
+    assert_contains(
+        &output,
+        "- end_date is **shifted by one day** (daily_sleep, for a day d with data): [d, d] \
+         returned 0 documents (day d: no); [d, d+1] returned 1 (day d: no, day d+1: yes)",
+    );
+    assert_eq!(
+        setup.report()["probes"]["end_date"][0]["end_date"],
+        "shifted"
     );
 
     // Exclusive: a request returns the days before end_date only.
@@ -448,6 +487,40 @@ async fn end_date_probe_tells_inclusive_from_exclusive() {
         "- end_date is **exclusive** (daily_sleep, for a day d with data): [d, d] returned 0 \
          documents (day d: no); [d, d+1] returned 1 (day d: yes, day d+1: no)",
     );
+}
+
+/// Endpoints disagree on `end_date`, so each daily collection is probed on
+/// its own day field.
+#[tokio::test]
+async fn end_date_is_probed_per_endpoint() {
+    let setup = Setup::new().await;
+    serve_clean(&setup).await;
+    let tag = |id: &str, day: &str| {
+        json!({"id": id, "start_day": day, "start_time": format!("{day}T08:00:00+09:00"),
+               "end_day": null, "end_time": null, "tag_type_code": "tag_generic_nocaffeine",
+               "comment": null, "custom_name": null})
+    };
+    setup
+        .list(
+            "enhanced_tag",
+            vec![tag("t1", "2026-11-01"), tag("t2", "2026-11-02")],
+        )
+        .await;
+    setup.get("enhanced_tag", tag("t1", "2026-11-01")).await;
+
+    let output = setup.verify("daily_sleep,enhanced_tag");
+
+    output.assert_success();
+    assert_contains(&output, "- end_date is **inclusive** (daily_sleep,");
+    assert_contains(&output, "- end_date is **inclusive** (enhanced_tag,");
+    let report = setup.report();
+    let probed: Vec<&str> = report["probes"]["end_date"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["endpoint"].as_str().unwrap())
+        .collect();
+    assert_eq!(probed, ["daily_sleep", "enhanced_tag"]);
 }
 
 #[tokio::test]

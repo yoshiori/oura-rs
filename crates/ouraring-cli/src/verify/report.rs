@@ -254,7 +254,8 @@ impl fmt::Display for ErrorKind {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Probes {
-    pub end_date: Option<Probe<EndDate>>,
+    /// One per daily collection that had a document in the range.
+    pub end_date: Vec<Probe<EndDate>>,
     pub end_datetime: Option<Probe<EndDatetime>>,
     pub window_boundaries: Vec<WindowBoundaries>,
     pub stability: Option<Probe<Stability>>,
@@ -281,6 +282,10 @@ pub enum ProbeResult<T> {
 pub enum Bound {
     Inclusive,
     Exclusive,
+    /// `start_date` excluded and `end_date` included: the endpoint answers as
+    /// if its days were shifted by one (production's `daily_activity` and
+    /// `sleep`, 2026-12-06).
+    Shifted,
     Inconclusive,
 }
 
@@ -289,6 +294,7 @@ impl fmt::Display for Bound {
         f.write_str(match self {
             Self::Inclusive => "inclusive",
             Self::Exclusive => "exclusive",
+            Self::Shifted => "shifted by one day",
             Self::Inconclusive => "inconclusive",
         })
     }
@@ -314,10 +320,13 @@ impl EndDate {
         two_day_has_d: bool,
         two_day_has_d_plus_1: bool,
     ) -> Self {
-        let end_date = match (one_day_has_d, two_day_has_d) {
-            (true, _) => Bound::Inclusive,
-            (false, true) => Bound::Exclusive,
-            (false, false) => Bound::Inconclusive,
+        let end_date = match (one_day_has_d, two_day_has_d, two_day_has_d_plus_1) {
+            (true, _, _) => Bound::Inclusive,
+            (false, true, _) => Bound::Exclusive,
+            // Day d has a document, yet neither request returned it, while
+            // [d, d+1] returned day d+1.
+            (false, false, true) => Bound::Shifted,
+            (false, false, false) => Bound::Inconclusive,
         };
         Self {
             one_day_documents,
@@ -506,30 +515,34 @@ impl Report {
 
     fn write_probes(&self, out: &mut String) -> fmt::Result {
         let probes = &self.probes;
-        match &probes.end_date {
-            Some(Probe {
-                endpoint,
-                result: ProbeResult::Done(p),
-            }) => writeln!(
-                out,
-                "- end_date is **{}** ({endpoint}, for a day d with data): \
-                 [d, d] returned {} documents (day d: {}); [d, d+1] returned {} \
-                 (day d: {}, day d+1: {})",
-                p.end_date,
-                p.one_day_documents,
-                yes_no(p.one_day_has_d),
-                p.two_day_documents,
-                yes_no(p.two_day_has_d),
-                yes_no(p.two_day_has_d_plus_1)
-            )?,
-            Some(Probe {
-                endpoint,
-                result: ProbeResult::Failed { error },
-            }) => writeln!(out, "- end_date ({endpoint}): failed: {error}")?,
-            None => writeln!(
+        if probes.end_date.is_empty() {
+            writeln!(
                 out,
                 "- end_date: not probed (no daily collection had a document in the range)"
-            )?,
+            )?;
+        }
+        for probe in &probes.end_date {
+            match probe {
+                Probe {
+                    endpoint,
+                    result: ProbeResult::Done(p),
+                } => writeln!(
+                    out,
+                    "- end_date is **{}** ({endpoint}, for a day d with data): \
+                     [d, d] returned {} documents (day d: {}); [d, d+1] returned {} \
+                     (day d: {}, day d+1: {})",
+                    p.end_date,
+                    p.one_day_documents,
+                    yes_no(p.one_day_has_d),
+                    p.two_day_documents,
+                    yes_no(p.two_day_has_d),
+                    yes_no(p.two_day_has_d_plus_1)
+                )?,
+                Probe {
+                    endpoint,
+                    result: ProbeResult::Failed { error },
+                } => writeln!(out, "- end_date ({endpoint}): failed: {error}")?,
+            }
         }
         match &probes.end_datetime {
             Some(Probe {
@@ -1020,6 +1033,10 @@ mod tests {
         assert_eq!(
             EndDate::new(0, false, 1, true, false).end_date,
             Bound::Exclusive
+        );
+        assert_eq!(
+            EndDate::new(0, false, 1, false, true).end_date,
+            Bound::Shifted
         );
         assert_eq!(
             EndDate::new(0, false, 0, false, false).end_date,

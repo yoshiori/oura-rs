@@ -17,11 +17,11 @@ pub async fn list(client: &Client, plan: &ListPlan, out: &mut dyn Write) -> Resu
             let _ = output::write_line(out, &value)?;
             let _ = output::flush(out)?;
         }
-        ListPlan::Pages { path, queries } => {
-            for query in queries {
-                let mut pages = client.raw().list(path, &borrowed(query));
+        ListPlan::Pages { path, requests } => {
+            for request in requests {
+                let mut pages = client.raw().list(path, &borrowed(&request.query));
                 while let Some(page) = pages.next_page().await? {
-                    for item in page.items() {
+                    for item in page.items().iter().filter(|item| request.keep.keeps(item)) {
                         if output::write_line(out, item)? == Flow::Closed {
                             return Ok(());
                         }

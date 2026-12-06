@@ -245,12 +245,13 @@ async fn first_sync_writes_the_expected_files() {
     .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
     .collect();
     assert_eq!(setup.snapshot(), expected);
-    // Today is included: end_date is tomorrow.
+    // Today is included: end_date is tomorrow. The start is a day early,
+    // since daily_activity and sleep answer as if shifted by one day.
     let requests = setup.requests_to("daily_sleep").await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
         query(&requests[0]),
-        pairs(&[("start_date", "2026-12-01"), ("end_date", "2026-12-06")])
+        pairs(&[("start_date", "2026-11-30"), ("end_date", "2026-12-06")])
     );
     let requests = setup.requests_to("heartrate").await;
     assert_eq!(requests.len(), 1);
@@ -318,12 +319,13 @@ async fn a_second_run_requests_only_the_overlap_and_changes_nothing() {
             .contains("heartrate: 4 fetched, 0 new, 0 updated, 0 removed, 0 day files written"),
         "{output:#?}"
     );
-    // 7 days before the newest stored day (2026-12-03) through tomorrow.
+    // 7 days before the newest stored day (2026-12-03), and one more, through
+    // tomorrow.
     let requests = setup.requests_to("daily_sleep").await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
         query(&requests[0]),
-        pairs(&[("start_date", "2026-11-26"), ("end_date", "2026-12-06")])
+        pairs(&[("start_date", "2026-11-25"), ("end_date", "2026-12-06")])
     );
     // 2 UTC days before the newest day file (2026-12-02).
     let requests = setup.requests_to("heartrate").await;
@@ -360,7 +362,7 @@ async fn since_on_a_later_run_backfills_but_never_starts_later() {
         .iter()
         .map(|r| query(r)[0].1.clone())
         .collect();
-    assert_eq!(starts, ["2026-06-01", "2026-11-26"]);
+    assert_eq!(starts, ["2026-05-31", "2026-11-25"]);
 }
 
 #[tokio::test]
@@ -412,7 +414,7 @@ async fn full_refetches_from_since_and_keeps_older_documents() {
     );
     Mock::given(method("GET"))
         .and(path(format!("{PREFIX}/tag")))
-        .and(query_param("start_date", "2026-11-01"))
+        .and(query_param("start_date", "2026-10-31"))
         .and(query_param("end_date", "2026-12-06"))
         .respond_with(ok(json!([{"id": "t1", "day": "2026-12-04", "x": 1}])))
         .expect(1)
@@ -445,7 +447,7 @@ async fn pages_are_followed() {
     Mock::given(method("GET"))
         .and(path(format!("{PREFIX}/workout")))
         .and(query_param("next_token", "page-2"))
-        .and(query_param("start_date", "2026-12-01"))
+        .and(query_param("start_date", "2026-11-30"))
         .respond_with(ok(json!([{"id": "w1", "day": "2026-12-01"}])))
         .expect(1)
         .mount(&setup.server)
@@ -677,7 +679,7 @@ async fn an_endpoint_without_data_counts_as_synced() {
     assert_eq!(tags.len(), 2);
     assert_eq!(
         query(&tags[1])[0],
-        pairs(&[("start_date", "2026-11-28")])[0]
+        pairs(&[("start_date", "2026-11-27")])[0]
     );
     // The first run asked in 30-day windows from 2026-01-01; the second asks once.
     let battery = setup.requests_to("ring_battery_level").await;

@@ -85,7 +85,10 @@ ouraring list personal_info
 defaults to today and `--since` to 7 days before `--until`.
 
 - Daily collections (`daily_sleep`, `sleep`, `workout`, `vO2_max` or `vo2_max`,
-  ...) send the days as `start_date` / `end_date`.
+  ...) print the documents of those days. Oura's `start_date` / `end_date`
+  do not mean the same on every endpoint (production's `daily_activity` and
+  `sleep` are shifted by one day), so the request asks for one more day on
+  each side and the documents of other days are left out.
 - Time series (`heartrate`, `ring_battery_level`) cover whole days in the local
   time zone: from the start of `--since` to the end of `--until`, requested in
   windows of at most 30 days (Oura's limit).
@@ -160,7 +163,10 @@ it in `--endpoints` is an error. Use `ouraring list personal_info` to see it.
 - `--full` ignores what is stored and refetches from `--since`.
 - `ring_configuration` is fetched whole every run.
 - Today is always included: requests end tomorrow (series: at the start of
-  tomorrow, UTC), since the sandbox treats `end_date` as exclusive.
+  tomorrow, UTC), since the sandbox treats `end_date` as exclusive. Daily
+  collections also start a day before the first wanted day, since
+  production's `daily_activity` and `sleep` leave out the `start_date` day;
+  what comes back is stored whatever its day.
 - Series are requested in windows of at most 30 days, each written before the
   next is fetched; an interrupted backfill resumes where it stopped.
 

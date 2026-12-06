@@ -27,18 +27,22 @@ fn bearer(token: &str) -> wiremock::matchers::HeaderExactMatcher {
     header("authorization", format!("Bearer {token}").as_str())
 }
 
+/// `--since` / `--until` are inclusive whatever the endpoint does with
+/// `start_date` / `end_date`: the request is a day wider on each side, and
+/// the documents of other days are not printed.
 #[tokio::test]
 async fn list_follows_pages_and_prints_json_lines() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/usercollection/daily_sleep"))
-        .and(query_param("start_date", "2026-11-01"))
-        .and(query_param("end_date", "2026-11-03"))
+        .and(query_param("start_date", "2026-10-31"))
+        .and(query_param("end_date", "2026-11-04"))
         .and(query_param_is_missing("next_token"))
         .and(bearer(STORED_ACCESS))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [
-                {"id": "a", "score": 80, "not_in_the_spec": {"kept": [1, 2]}},
+                {"id": "early", "day": "2026-10-31"},
+                {"id": "a", "day": "2026-11-01", "score": 80, "not_in_the_spec": {"kept": [1, 2]}},
                 {"id": "b", "score": null},
             ],
             "next_token": "page-2",
@@ -48,11 +52,11 @@ async fn list_follows_pages_and_prints_json_lines() {
         .await;
     Mock::given(method("GET"))
         .and(path("/v2/usercollection/daily_sleep"))
-        .and(query_param("start_date", "2026-11-01"))
+        .and(query_param("start_date", "2026-10-31"))
         .and(query_param("next_token", "page-2"))
         .and(bearer(STORED_ACCESS))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": [{"id": "c"}],
+            "data": [{"id": "c", "day": "2026-11-03"}, {"id": "late", "day": "2026-11-04"}],
             "next_token": null,
         })))
         .expect(1)
@@ -73,9 +77,9 @@ async fn list_follows_pages_and_prints_json_lines() {
     output.assert_success();
     assert_eq!(
         output.stdout,
-        "{\"id\":\"a\",\"not_in_the_spec\":{\"kept\":[1,2]},\"score\":80}\n\
+        "{\"day\":\"2026-11-01\",\"id\":\"a\",\"not_in_the_spec\":{\"kept\":[1,2]},\"score\":80}\n\
          {\"id\":\"b\",\"score\":null}\n\
-         {\"id\":\"c\"}\n"
+         {\"day\":\"2026-11-03\",\"id\":\"c\"}\n"
     );
     assert_eq!(output.stderr, "");
 }
@@ -474,8 +478,8 @@ async fn sandbox_list_uses_the_sandbox_path_without_any_configuration() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v2/sandbox/usercollection/vO2_max"))
-        .and(query_param("start_date", "2026-11-01"))
-        .and(query_param("end_date", "2026-11-04"))
+        .and(query_param("start_date", "2026-10-31"))
+        .and(query_param("end_date", "2026-11-05"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [{"id": "v"}],
             "next_token": null,

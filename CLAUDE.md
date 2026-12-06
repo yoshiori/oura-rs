@@ -280,7 +280,10 @@ or the real home directory.
   (pins the clock) exist for the integration tests and are read from the
   environment only.
 - `plan.rs`: pure planners. `list` goes through `Raw::list` so unknown fields
-  survive: collections send the days verbatim, series turn them into whole days
+  survive: collections ask for a day more on each side and each `Request`'s
+  `Keep` drops the documents whose `EndpointInfo::day_field` is outside
+  `--since..=--until` (one without a parseable day is kept), as
+  `Collection::list` does; series turn them into whole days
   in the local time zone split by `DateTimeRange::windows`, listings take no
   range, `personal_info` is one object. Also the `get` ID allow-list and the
   `raw` `/v2/` check.
@@ -303,9 +306,12 @@ or the real home directory.
     `Empty` = synced without data, `Newest(day)`) into the requests:
     `COLLECTION_OVERLAP_DAYS` (7) / `SERIES_OVERLAP_DAYS` (2) before the newest
     day, `--since` only earlier, `--full` from `--since`, always through
-    tomorrow (series in UTC days, split by `DateTimeRange::windows`). Also the
-    day field per collection (`start_day` for `enhanced_tag` /
-    `rest_mode_period`) and the heart-rate key (`timestamp` + `source`).
+    tomorrow (series in UTC days, split by `DateTimeRange::windows`).
+    Collection requests start one day earlier still, because production's
+    `daily_activity` and `sleep` leave out the `start_date` day; whatever
+    comes back is merged (nothing is filtered). Also the day field per
+    collection (from `EndpointInfo::day_field`) and the heart-rate key
+    (`timestamp` + `source`).
   - `merge.rs` (pure): strict parsing of stored files (a bad line or repeated
     key is an error with its line number, never dropped); documents merge by
     `id`, sorted by (day, id) with undated first; samples bucket by UTC date,
@@ -369,7 +375,7 @@ that share a day, deduplicated by `id`; series in the 30-day windows), decodes
 each document into its model, then runs the probes. Exit status 0 only for
 `Verdict: MATCH`; a rate limit or a rejected login stops the run cleanly and
 the report names the `--endpoints` to rerun. A 3-year account needs about 300
-requests (15 × 13 chunks, 2 × 37 windows, 16 get-by-ID, 6 probe requests, plus
+requests (15 × 13 chunks, 2 × 37 windows, 16 get-by-ID, about 34 probe requests, plus
 any extra pages), well under Oura's 5000 per 5 minutes.
 
 The report (Markdown on stdout, JSON with `--report`, mode 0600) holds no
@@ -382,7 +388,10 @@ field name prints as `<key>`.
   `decode failure at <path>: <category>` (a required field missing or null, a
   type mismatch, an unparseable date), `unknown field <path> (<types>)` (landed
   in `extra()`), `unknown <Enum> value at <path>` (landed in `Unknown`).
-- **Probes**: `end_date` / `end_datetime` inclusivity, samples on shared window
+- **Probes**: `end_date` per daily collection (inclusive, exclusive, or
+  shifted by one day, as production's `daily_activity` and `sleep` are; on
+  a day whose next day has data when there is one), `end_datetime`
+  inclusivity, samples on shared window
   boundaries, which endpoints paginate, `timestamp_unix` / `producer_timestamp`
   presence, a series window fetched twice, get-by-ID against the listed
   document, `personal_info` keys.

@@ -26,7 +26,7 @@ Exit status:
 
 const LIST_AFTER_HELP: &str = "\
 Endpoints:
-  Daily collections, listed by day (start_date / end_date):
+  Daily collections, listed by day (the documents of --since to --until):
     daily_activity, daily_cardiovascular_age, daily_readiness, daily_resilience,
     daily_sleep, daily_spo2, daily_stress, enhanced_tag, rest_mode_period,
     session, sleep, sleep_time, tag, vO2_max (or vo2_max), workout
