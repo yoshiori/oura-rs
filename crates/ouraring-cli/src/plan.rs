@@ -16,7 +16,8 @@ const COLLECTION_PREFIX: &str = "/v2/usercollection";
 const SANDBOX_COLLECTION_PREFIX: &str = "/v2/sandbox/usercollection";
 /// Accepted as `vO2_max`, which is how Oura spells the path.
 const VO2_MAX_ALIAS: (&str, &str) = ("vo2_max", "vO2_max");
-/// Without `--since`, a list starts this many days before its last day.
+/// Without `--since`, a list covers this many days, the last day (`--until`,
+/// default today) included.
 pub const DEFAULT_LIST_DAYS: i64 = 7;
 const RAW_PATH_PREFIX: &str = "/v2/";
 
@@ -147,13 +148,13 @@ impl Days {
     }
 
     /// Fills in the defaults: `until` is `today`, `since` is
-    /// [`DEFAULT_LIST_DAYS`] days before `until`.
+    /// such that `since..=until` holds [`DEFAULT_LIST_DAYS`] days.
     fn resolve(self, today: Date) -> Result<(Date, Date), CliError> {
         let until = self.until.unwrap_or(today);
         let since = match self.since {
             Some(since) => since,
             None => until
-                .checked_sub(DEFAULT_LIST_DAYS.days())
+                .checked_sub((DEFAULT_LIST_DAYS - 1).days())
                 .map_err(|e| CliError::usage(format!("--until {until} is too early ({e})")))?,
         };
         if since > until {
@@ -504,22 +505,23 @@ mod tests {
     }
 
     #[test]
-    fn collection_list_defaults_to_the_last_week_ending_today() {
+    fn collection_list_defaults_to_the_last_7_days_ending_today() {
         let plan = list("vo2_max", Days::default(), true).unwrap();
         assert_eq!(
             plan,
             ListPlan::Pages {
                 path: "/v2/sandbox/usercollection/vO2_max".into(),
-                requests: vec![days_request("day", date(2026, 11, 28), TODAY)],
+                // 11-29 to 12-05, both included: 7 days.
+                requests: vec![days_request("day", date(2026, 11, 29), TODAY)],
             }
         );
-        // Only --until: the week before it.
+        // Only --until: the 7 days ending with it.
         let plan = list("tag", days(None, Some(date(2026, 1, 3))), false).unwrap();
         assert_eq!(
             plan,
             ListPlan::Pages {
                 path: "/v2/usercollection/tag".into(),
-                requests: vec![days_request("day", date(2025, 12, 27), date(2026, 1, 3))],
+                requests: vec![days_request("day", date(2025, 12, 28), date(2026, 1, 3))],
             }
         );
         // Only --since: until today.

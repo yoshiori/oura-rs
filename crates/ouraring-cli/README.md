@@ -128,7 +128,8 @@ ouraring list personal_info
 
 Prints the documents of one endpoint as JSON Lines. `--since` and `--until`
 are days (`YYYY-MM-DD`), both included. `--until` defaults to today and
-`--since` to 7 days before `--until`.
+`--since` to 6 days before `--until`, so the default is the last 7 days,
+today included.
 
 - Daily collections (`daily_sleep`, `daily_activity`, `sleep`, `workout`,
   `vO2_max` or `vo2_max`, ...) print the documents whose day is in the range.

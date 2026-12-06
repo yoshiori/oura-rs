@@ -47,6 +47,10 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   range semantics. Open ends may come back once their meaning is defined;
   `DateRange` is still read through `RangeBounds` only, so code should not
   assume `start_bound()` / `end_bound()` are never `Unbounded`.
+- `ouraring-cli`: `list` without `--since` covers exactly 7 days, today
+  (or `--until`) included: `--since` now defaults to 6 days before
+  `--until`. It was 7 days before, so the "last 7 days" of the README were
+  8 days.
 - `ouraring` (breaking): the struct variants `DecodeReason::InvalidType`,
   `InvalidValue` and `Syntax` are `#[non_exhaustive]`, like every `Error`
   variant, so fields can be added in a minor release. Other crates can no

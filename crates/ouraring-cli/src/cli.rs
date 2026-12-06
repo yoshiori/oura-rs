@@ -104,7 +104,7 @@ pub enum Command {
         /// The endpoint, such as daily_sleep or heartrate (see below)
         endpoint: String,
 
-        /// First day, YYYY-MM-DD [default: 7 days before --until]
+        /// First day, YYYY-MM-DD [default: 6 days before --until, so 7 days are listed]
         #[arg(long, value_name = "DATE", value_parser = parse_date)]
         since: Option<Date>,
 
