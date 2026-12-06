@@ -276,6 +276,20 @@ Settled; do not change without a new decision:
 - `Pages` has no `Stream` impl; a future `stream` feature will add
   `into_stream()` instead of pulling in `futures-core` by default.
 - Document and subscription IDs stay `&str` (no newtype).
+- `DateTimeRange` is read only through `RangeBounds` (`start_bound`,
+  `end_bound`, `contains`), like `DateRange`; it has no `start()` / `end()`
+  accessors, so open ends can be accepted later without a break. It is built
+  with `new(start, end)` (half-open) or `From<Range>` / `From<RangeInclusive>`;
+  no `From<(Bound, Bound)>` until it can be total (both ends are required today).
+- `EndpointInfo::day_field` stays: tools working by name need it, and
+  `Document::DAY_FIELD` is the typed side of the same fact. A unit test in
+  `endpoint.rs` asserts they agree for every endpoint.
+- `Error::InsufficientScope` keeps `scope: Option<Scope>` (`None`: Oura named
+  no readable scope) and has no `credentials` field (only access tokens have
+  scopes).
+- `ValidationIssue::kind` stays `kind`: it is part of an error, not a response
+  model, so the "field names are JSON keys" rule does not apply (its doc says so).
+- `ClientSecret` stays exported from both the crate root and `oauth`.
 
 ## CLI architecture (`crates/ouraring-cli/src/`)
 

@@ -514,10 +514,15 @@ crate::models::string_enum! {
 }
 
 /// One problem in an HTTP 422 validation response.
+///
+/// This is part of an [`Error`], not a response model, so its field names
+/// are chosen for Rust rather than copied from the JSON: `kind` holds the
+/// JSON's `type`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ValidationIssue {
-    /// The kind of problem, such as `missing` or `date_from_datetime_parsing`.
+    /// The kind of problem (the JSON's `type`), such as `missing` or
+    /// `date_from_datetime_parsing`.
     pub kind: String,
     /// Where the problem is, such as `["query", "start_date"]`.
     pub loc: Vec<String>,
