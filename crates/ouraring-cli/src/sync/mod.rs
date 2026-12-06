@@ -277,11 +277,8 @@ async fn sync_samples(
     let keyed = target.sample_keyed_by_source();
     let mut counts = SampleCounts::default();
     for window in windows {
-        let (start, end) = (window.start().to_string(), window.end().to_string());
-        let query = [
-            ("start_datetime", start.as_str()),
-            ("end_datetime", end.as_str()),
-        ];
+        let owned = crate::plan::window_query(window);
+        let query: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut buckets = Buckets::default();
         let mut pages = client.raw().list(path, &query);
         while let Some(page) = pages.next_page().await? {

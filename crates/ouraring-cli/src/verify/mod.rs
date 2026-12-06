@@ -490,10 +490,11 @@ async fn scan_series(
     let mut at_previous_end = HashSet::new();
     let mut result = Ok(());
     for (i, window) in windows.iter().enumerate() {
-        let query = vec![
-            ("start_datetime", window.start().to_string()),
-            ("end_datetime", window.end().to_string()),
-        ];
+        let query = crate::plan::window_query(window);
+        let (start, end) = (
+            crate::plan::window_start(window),
+            crate::plan::window_end(window),
+        );
         let pages = match fetcher.pages(endpoint.name, &query).await {
             Ok(pages) => pages,
             Err(error) => {
@@ -509,14 +510,14 @@ async fn scan_series(
             for item in &page.items {
                 let key = sample_key(item);
                 let at = key.as_ref().map(|(at, _)| *at);
-                if i > 0 && at == Some(window.start()) {
+                if i > 0 && at.is_some() && at == start {
                     bounds.at_start_of_window += 1;
                     if key.as_ref().is_some_and(|k| at_previous_end.contains(k)) {
                         bounds.duplicates += 1;
                         continue;
                     }
                 }
-                if !is_last && at == Some(window.end()) {
+                if !is_last && at.is_some() && at == end {
                     bounds.at_end_of_window += 1;
                     at_this_end.extend(key);
                 }

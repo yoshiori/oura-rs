@@ -28,6 +28,10 @@ breaking changes below follow from that.
   `DateRange::new(Bound::Included(a), Bound::Included(b))`; `None` becomes
   `Bound::Unbounded`. `DateRange::start()` / `end()` are gone: use
   `RangeBounds::start_bound()` / `end_bound()` (`use std::ops::RangeBounds`).
+- `DateTimeRange::start()` / `end()` are gone: match on
+  `RangeBounds::start_bound()` / `end_bound()` (today the start is always
+  `Included` and the end `Included` or `Excluded`), or use `contains()`.
+  `DateTimeRange::windows` shows how to build a `Raw::list` query from them.
 - `Series::list(a..b)` no longer yields a sample at `b`; use `a..=b` to
   include it. A sample on the boundary of two 30-day windows is yielded once.
 - `DateTimeRange::windows` no longer returns windows that share their
@@ -88,8 +92,10 @@ breaking changes below follow from that.
   as before.
 - `ouraring`: `DateRange` implements `RangeBounds<Date>` and converts from
   `Range<Date>`, `RangeTo<Date>` and `(Bound<Date>, Bound<Date>)` as well.
-- `ouraring`: `DateTimeRange` supports `a..=b`: `From<RangeInclusive<Timestamp>>`,
-  `DateTimeRange::new_inclusive`, `end_included()` and `RangeBounds<Timestamp>`.
+- `ouraring`: `DateTimeRange` supports `a..=b` (`From<RangeInclusive<Timestamp>>`)
+  and implements `RangeBounds<Timestamp>`.
+- `ouraring`: usage examples on `Collection::list`, `Series::list`, `Pages`
+  and `DateTimeRange::windows` (listing a series through `Raw::list`).
 - `ouraring`: the sealed `Document` trait has `DAY_FIELD` and
   `fn day(&self) -> Date`, and `EndpointInfo` has
   `day_field: Option<&'static str>`: the field `Collection::list` filters on
@@ -113,6 +119,11 @@ breaking changes below follow from that.
   `DateRange::new(start: Bound<Date>, end: Bound<Date>)` replaces
   `new(Option<Date>, Option<Date>)`, and `start()` / `end()` give way to
   `start_bound()` / `end_bound()`.
+- `ouraring` (breaking): `DateTimeRange` is read through `RangeBounds`
+  (`start_bound()`, `end_bound()`, `contains()`) only, like `DateRange`;
+  `start()` and `end()` are removed. Both ends are still required, but open
+  ends may be accepted later, which accessors returning a `Timestamp` would
+  have ruled out.
 - `ouraring` (breaking): `Series::list(range)` yields the samples whose
   instant is in `range`, each once. Production includes both
   `start_datetime` and `end_datetime`, so 0.1.0 yielded a sample on the
