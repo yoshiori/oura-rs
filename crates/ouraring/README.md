@@ -66,6 +66,11 @@ of the range. Time series (`heartrate().list(start..end)`) yield each sample
 of the range once, also on the boundaries of the 30-day windows. `raw()` sends
 dates unchanged.
 
+Both ends are required: an open range (`..`, `a..`, `..=b`) does not compile,
+because Oura would fill the missing bound with a default of its own. For "the
+last 7 days", compute the start from a `today` in the user's time zone:
+`list(today.checked_sub(6.days())?..=today)`.
+
 ## Known limitations
 
 - The models follow Oura's OpenAPI spec 1.43. On 2026-12-06 every endpoint was

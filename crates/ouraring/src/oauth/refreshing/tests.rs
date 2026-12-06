@@ -642,7 +642,8 @@ async fn client_renews_once_after_a_401_and_retries() {
         .build()
         .unwrap();
 
-    let days = within_test_timeout(client.daily_sleep().list(..).all())
+    let week = jiff::civil::date(2026, 11, 1)..=jiff::civil::date(2026, 11, 7);
+    let days = within_test_timeout(client.daily_sleep().list(week).all())
         .await
         .unwrap();
 

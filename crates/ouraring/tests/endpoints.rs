@@ -6,6 +6,7 @@ mod typed_calls;
 
 use std::path::PathBuf;
 
+use jiff::civil::date;
 use ouraring::{Client, DateRange, ENDPOINTS, Error, Pages};
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -41,6 +42,11 @@ fn response_for(name: &str) -> String {
     }
 }
 
+/// A range that holds the day of every fixture document.
+fn every_fixture_day() -> DateRange {
+    DateRange::new(date(2000, 1, 1), date(2100, 1, 1))
+}
+
 async fn count<T: DeserializeOwned>(pages: Pages<T>) -> usize {
     within_test_timeout(pages.all()).await.unwrap().len()
 }
@@ -60,9 +66,9 @@ async fn every_endpoint_has_a_typed_method_for_its_path() {
     }
     let client = client(&server);
     for endpoint in ENDPOINTS {
-        // No bounds, so nothing is filtered: some fixtures are not dated in
-        // November 2026.
-        let decoded = call_typed_method(&client, endpoint.name, DateRange::default())
+        // Wide enough that nothing is filtered: some fixtures are not dated
+        // in November 2026.
+        let decoded = call_typed_method(&client, endpoint.name, every_fixture_day())
             .await
             .unwrap_or_else(|e| panic!("{}: {e}", endpoint.name));
         assert!(decoded > 0, "{}: decoded nothing", endpoint.name);
@@ -206,6 +212,6 @@ async fn sandbox_mode_uses_the_sandbox_prefix_for_every_list() {
         .base_url(&server.uri())
         .build()
         .unwrap();
-    assert!(count(client.vo2_max().list(..)).await > 0);
+    assert!(count(client.vo2_max().list(every_fixture_day())).await > 0);
     assert!(count(client.ring_configuration().list()).await > 0);
 }

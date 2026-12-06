@@ -16,9 +16,10 @@
 //!
 //! ```no_run
 //! use ouraring::{Client, ClientSecret};
+//! use ouraring::jiff::{ToSpan as _, civil::Date};
 //! use ouraring::oauth::{App, FileTokenStore, RefreshingTokenSource, Scope, TokenStore, parse_redirect};
 //!
-//! # async fn run(read_redirect_from_user: impl Fn() -> String) -> ouraring::Result<()> {
+//! # async fn run(read_redirect_from_user: impl Fn() -> String, today: Date) -> ouraring::Result<()> {
 //! let app = App::new(
 //!     "my-client-id",
 //!     ClientSecret::new("my-client-secret"),
@@ -40,7 +41,12 @@
 //!     .token_source(RefreshingTokenSource::new(app, store))
 //!     .user_agent("my-app/1.0")
 //!     .build()?;
-//! let days = client.daily_sleep().list(..).all().await?;
+//! // The last 7 days, today (in the user's time zone) included.
+//! let days = client
+//!     .daily_sleep()
+//!     .list(today.saturating_sub(6.days())..=today)
+//!     .all()
+//!     .await?;
 //! # let _ = days;
 //! # Ok(()) }
 //! ```

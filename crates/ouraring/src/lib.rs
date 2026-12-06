@@ -87,6 +87,12 @@
 //! takes a range of instants, split into 30-day windows, and yields each
 //! sample in it once. [`Raw`] sends dates unchanged.
 //!
+//! Both kinds of range are closed: `a..b` or `a..=b`. An open range (`..`,
+//! `a..`, `..=b`) does not compile, because Oura fills a missing bound with
+//! a default of its own ("today", or the day before the other bound), which
+//! is not what the Rust range means. Compute the bound you mean, for
+//! instance from a `today` in the user's time zone.
+//!
 //! # Known limitations
 //!
 //! - **Models.** They follow Oura's OpenAPI spec 1.43. On 2026-12-06 every
@@ -201,12 +207,13 @@ mod send_sync {
         let client = Client::sandbox();
         let sleep = client.daily_sleep();
         assert_send(&sleep.get("id"));
-        let mut pages = sleep.list(..);
+        let week = jiff::civil::date(2026, 11, 1)..=jiff::civil::date(2026, 11, 7);
+        let mut pages = sleep.list(week.clone());
         assert_send(&pages.next_page());
         assert_send(&pages.next());
         assert_send(&client.heartrate().latest());
         assert_send(&client.raw().get("/v2", &[]));
-        assert_send(&sleep.list(..).all());
+        assert_send(&sleep.list(week).all());
         assert_send(&client.ring_configuration().get("id"));
         assert_send(&client.ring_configuration().list().all());
         assert_send(&client.personal_info());

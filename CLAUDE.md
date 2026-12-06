@@ -155,7 +155,7 @@ Typed endpoints build their path as `<prefix>/<T::PATH>`, where the prefix is
 Oura's bounds differ per endpoint (production 2026-12-06: most include both
 `start_date` and `end_date`; `daily_activity` and `sleep` are shifted by one
 day, apparently filtering on a UTC instant; the sandbox excludes `end_date`),
-so the request is one day wider on each bounded side
+so the request is one day wider on each side
 (`DateRange::widened_query`) and `Pages` drops the documents outside `range`
 (`Pages::filtered`); a page can be empty while more follow, and `next_token`
 is Oura's. An empty range sends nothing; a bound at `Date::MIN` / `MAX` is
@@ -276,11 +276,15 @@ Settled; do not change without a new decision:
 - `Pages` has no `Stream` impl; a future `stream` feature will add
   `into_stream()` instead of pulling in `futures-core` by default.
 - Document and subscription IDs stay `&str` (no newtype).
-- `DateTimeRange` is read only through `RangeBounds` (`start_bound`,
-  `end_bound`, `contains`), like `DateRange`; it has no `start()` / `end()`
-  accessors, so open ends can be accepted later without a break. It is built
-  with `new(start, end)` (half-open) or `From<Range>` / `From<RangeInclusive>`;
-  no `From<(Bound, Bound)>` until it can be total (both ends are required today).
+- `DateRange` and `DateTimeRange` are closed (decided 0.3.0): built with
+  `new(start, end)` (half-open) or `From<Range>` / `From<RangeInclusive>`,
+  read only through `RangeBounds` (`start_bound`, `end_bound`, `contains`),
+  with no `start()` / `end()` accessors and no `Default`, so open ends can be
+  accepted later without a break. No `From<RangeFrom>` / `RangeTo*` /
+  `RangeFull` / `(Bound, Bound)` until an open end has a defined meaning:
+  Oura fills a missing `start_date` / `end_date` with its own default, which
+  is not the Rust range's meaning. Compile-fail doctests on `DateRange` pin
+  this.
 - `EndpointInfo::day_field` stays: tools working by name need it, and
   `Document::DAY_FIELD` is the typed side of the same fact. A unit test in
   `endpoint.rs` asserts they agree for every endpoint.

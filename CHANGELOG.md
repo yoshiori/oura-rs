@@ -11,6 +11,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Fixes from an independent review of the 0.2.0 API before 1.0.
 
+### Migrating from 0.2
+
+- Date ranges need both ends. `list(a..)`, `list(..=b)`, `list(..b)` and
+  `list(..)` no longer compile: write the range you mean, for instance
+  `list(today.checked_sub(6.days())?..=today)` for the last 7 days, with
+  `today` in the user's time zone. `DateRange::new(Bound, Bound)` becomes
+  `DateRange::new(start, end)` (half-open, like `DateTimeRange::new`) or
+  `DateRange::from(start..=end)`; `DateRange::default()` is gone.
+
+### Changed
+
+- `ouraring` (breaking): `DateRange` is closed, like `DateTimeRange`. It
+  converts from `Range<Date>` and `RangeInclusive<Date>` only;
+  `From<RangeFrom<Date>>`, `From<RangeTo<Date>>`,
+  `From<RangeToInclusive<Date>>`, `From<RangeFull>`,
+  `From<(Bound<Date>, Bound<Date>)>` and `Default` are removed, and
+  `DateRange::new(start: Date, end: Date)` builds `start..end`. An open side
+  sent no parameter, so Oura's default filled it in (the day before
+  `end_date` for a missing `start_date`; "today", which some endpoints leave
+  out, for a missing `end_date`): in the sandbox `list(..=d)` returned one
+  document and `list(d..)` missed today, although the docs promised Rust's
+  range semantics. Open ends may come back once their meaning is defined;
+  `DateRange` is still read through `RangeBounds` only, so code should not
+  assume `start_bound()` / `end_bound()` are never `Unbounded`.
+
 ## [0.2.0] - 2026-12-06
 
 The first release of the command-line tool `ouraring-cli`, and a library
