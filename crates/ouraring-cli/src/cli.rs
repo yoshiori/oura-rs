@@ -68,7 +68,8 @@ pub enum Command {
     /// free on this machine. With --manual, paste the address of the page the
     /// browser was redirected to instead (for containers, remote shells, or
     /// when the port is taken; that page may fail to load, only its address
-    /// matters).
+    /// matters). A copy that lost the start of the address up to `code=`
+    /// (`<code>&state=...`) works too.
     Login {
         /// Paste the redirect instead of receiving it on a local port
         #[arg(long)]

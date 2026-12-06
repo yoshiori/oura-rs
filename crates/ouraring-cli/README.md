@@ -100,8 +100,9 @@ that program, or use `--manual`.
 
 **`--manual`** is for containers, remote shells and a busy port: open the
 printed URL in any browser, approve, and paste the address the browser was
-sent to (the page itself may fail to load; only its address matters). It
-needs no local port.
+sent to (the page itself may fail to load; only its address matters). A
+copy that lost the start of the address, up to and including `code=`
+(`<code>&state=...`), is accepted too. It needs no local port.
 
 If a command later says a scope is missing, run `ouraring login` again and
 grant it.
