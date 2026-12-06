@@ -79,7 +79,8 @@ pub enum Command {
 
         /// Request only these scopes, comma-separated [default: email,
         /// personal, daily, heartrate, workout, tag, session, spo2,
-        /// heart_health]. A name this version does not know is requested
+        /// heart_health, stress, ring_configuration]. A name this version
+        /// does not know is requested
         /// as it is, with a warning
         #[arg(long, value_name = "SCOPES", value_delimiter = ',')]
         scopes: Vec<String>,

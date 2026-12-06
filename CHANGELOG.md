@@ -44,6 +44,9 @@ until its first release.
 
 ### Changed
 
+- `ouraring`: `Scope::ALL` also holds `Scope::Stress` and
+  `Scope::RingConfiguration`, so a login that asks for `ALL` (and `ouraring
+  login` without `--scopes`) can read every endpoint.
 - `ouraring-cli`: `login --scopes` requests a scope name it does not know as it
   is, with a warning, instead of refusing it, so a scope Oura adds needs no new
   release. An empty name is still a usage error.

@@ -90,8 +90,8 @@ scopes! {
 }
 
 impl Scope {
-    /// The scopes this crate requests for "everything", in the order Oura
-    /// documents them.
+    /// Every scope this crate names: the spec's, in the order Oura documents
+    /// them, then those the API requires beyond the spec.
     ///
     /// It grows when a release adds a scope Oura introduced, which is not a
     /// breaking change. A login that asks for `ALL` then asks for more, so
@@ -107,6 +107,8 @@ impl Scope {
         Scope::Session,
         Scope::Spo2,
         Scope::HeartHealth,
+        Scope::Stress,
+        Scope::RingConfiguration,
     ];
 }
 
@@ -129,7 +131,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_lists_the_nine_documented_scopes() {
+    fn all_lists_the_documented_scopes_then_those_beyond_the_spec() {
         let names: Vec<&str> = Scope::ALL.iter().map(Scope::as_str).collect();
         assert_eq!(
             names,
@@ -142,7 +144,9 @@ mod tests {
                 "tag",
                 "session",
                 "spo2",
-                "heart_health"
+                "heart_health",
+                "stress",
+                "ring_configuration"
             ]
         );
     }
