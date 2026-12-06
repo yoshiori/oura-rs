@@ -89,23 +89,23 @@ impl FromStr for OffsetDateTime {
     type Err = ParseOffsetDateTimeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let invalid = |reason: String| ParseOffsetDateTimeError {
+        // jiff's messages are not kept: they can quote a character of the
+        // input ("expected 0-9 but got b").
+        let invalid = |reason: Reason| ParseOffsetDateTimeError {
             input_len: s.len(),
             reason,
         };
-        let pieces = jiff::fmt::temporal::Pieces::parse(s).map_err(|e| invalid(e.to_string()))?;
+        let pieces = jiff::fmt::temporal::Pieces::parse(s).map_err(|_| invalid(Reason::Syntax))?;
         if pieces.time_zone_annotation().is_some() {
-            return Err(invalid("a [time zone] annotation is not allowed".into()));
+            return Err(invalid(Reason::TimeZoneAnnotation));
         }
-        let time = pieces
-            .time()
-            .ok_or_else(|| invalid("the time of day is missing".into()))?;
+        let time = pieces.time().ok_or_else(|| invalid(Reason::MissingTime))?;
         let offset = pieces
             .to_numeric_offset()
-            .ok_or_else(|| invalid("the UTC offset is missing".into()))?;
+            .ok_or_else(|| invalid(Reason::MissingOffset))?;
         let timestamp = offset
             .to_timestamp(pieces.date().to_datetime(time))
-            .map_err(|e| invalid(e.to_string()))?;
+            .map_err(|_| invalid(Reason::OutOfRange))?;
         Ok(Self { timestamp, offset })
     }
 }
@@ -113,11 +113,44 @@ impl FromStr for OffsetDateTime {
 /// The error returned when a string is not an RFC 3339 date-time with a UTC
 /// offset.
 ///
-/// The input itself is not included, because it may be health data.
+/// Its message is one of a few fixed texts plus the input's length in
+/// bytes: the input itself, which may be health data, is never included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseOffsetDateTimeError {
     input_len: usize,
-    reason: String,
+    reason: Reason,
+}
+
+/// Why a string was rejected, as a closed set: free text from the parser
+/// could quote the input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    Syntax,
+    TimeZoneAnnotation,
+    MissingTime,
+    MissingOffset,
+    OutOfRange,
+}
+
+impl Reason {
+    #[cfg(test)]
+    const ALL: [Reason; 5] = [
+        Reason::Syntax,
+        Reason::TimeZoneAnnotation,
+        Reason::MissingTime,
+        Reason::MissingOffset,
+        Reason::OutOfRange,
+    ];
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::Syntax => "it is not in RFC 3339 form",
+            Self::TimeZoneAnnotation => "a [time zone] annotation is not allowed",
+            Self::MissingTime => "the time of day is missing",
+            Self::MissingOffset => "the UTC offset is missing",
+            Self::OutOfRange => "the instant is out of the supported range",
+        }
+    }
 }
 
 impl fmt::Display for ParseOffsetDateTimeError {
@@ -126,7 +159,8 @@ impl fmt::Display for ParseOffsetDateTimeError {
             f,
             "expected an RFC 3339 date-time with a UTC offset such as \
              `2026-11-01T00:00:00+09:00`, got a {}-byte string that is not one: {}",
-            self.input_len, self.reason
+            self.input_len,
+            self.reason.text()
         )
     }
 }
@@ -257,11 +291,73 @@ mod tests {
         assert!(serde_json::from_str::<OffsetDateTime>("17").is_err());
     }
 
+    /// Characters that occur in no fixed text of the error, so finding one
+    /// in a message (or in `Debug`) means it came from the input.
+    const CANARIES: &[char] = &['Q', 'q', 'j', 'W', 'Ж', '漢', '@', '#', '!', '?', '|'];
+
     #[test]
     fn parse_error_does_not_echo_input() {
-        let err = "secret-value".parse::<OffsetDateTime>().unwrap_err();
-        assert!(!err.to_string().contains("secret-value"), "{err}");
-        assert!(!format!("{err:?}").contains("secret-value"));
+        let inputs = [
+            "secret-value",
+            "QQQQ",
+            "2026-1Q-01T00:00:00+09:00",
+            "2026-11-0jT00:00:00+09:00",
+            "2026-11-01T0Ж:00:00+09:00",
+            "2026-11-01T00:00:00+0@:00",
+            "2026-11-01T00:00:00.12#+09:00",
+            "漢2026-11-01T00:00:00+09:00",
+            "2026-11-01T00:00:00!",
+            "2026-11-01T00:00:00+09:00[Q|j?]",
+            "2026-11-01T00:00:00+09:00[Asia/Tokyo]",
+            "2026-11-01",
+            "2026-11-01T00:00:00",
+            "2026-13-01T00:00:00+00:00",
+            "9999-12-31T23:59:59-23:59",
+        ];
+        let fixed_texts: Vec<String> = Reason::ALL
+            .iter()
+            .flat_map(|&reason| {
+                let err = ParseOffsetDateTimeError {
+                    input_len: 0,
+                    reason,
+                };
+                [err.to_string(), format!("{err:?}")]
+            })
+            .collect();
+        for canary in CANARIES {
+            for text in &fixed_texts {
+                assert!(!text.contains(*canary), "{canary:?} is in {text:?}");
+            }
+        }
+        for input in inputs {
+            let Err(err) = input.parse::<OffsetDateTime>() else {
+                panic!("accepted {input:?}");
+            };
+            let shown = err.to_string();
+            let debug = format!("{err:?}");
+            // Exactly one of the fixed texts with the input's length:
+            // nothing else of the input can be in it.
+            let expected: Vec<String> = Reason::ALL
+                .iter()
+                .map(|&reason| {
+                    ParseOffsetDateTimeError {
+                        input_len: input.len(),
+                        reason,
+                    }
+                    .to_string()
+                })
+                .collect();
+            assert!(expected.contains(&shown), "{input:?}: {shown}");
+            for canary in CANARIES {
+                for printed in [&shown, &debug] {
+                    assert!(
+                        !printed.contains(*canary),
+                        "{input:?} leaked {canary:?}: {printed}"
+                    );
+                }
+            }
+            assert!(!shown.contains("secret") && !debug.contains("secret"));
+        }
     }
 
     #[test]

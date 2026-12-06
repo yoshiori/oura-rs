@@ -51,6 +51,10 @@ Fixes from an independent review of the 0.2.0 API before 1.0.
   the state check to error redirects too, so a forged
   `?error=access_denied` could otherwise pass for the user declining. The
   order of the checks is documented. `ouraring login` inherits the fix.
+- `ouraring`: `ParseOffsetDateTimeError`'s message no longer includes jiff's
+  parser message, which could quote a character of the input ("expected 0-9
+  but got Q") although the docs promised the input is not included. The
+  message is now one of five fixed texts plus the input's length in bytes.
 
 - `ouraring`: `webhook::Subscription::expiration_time` also accepts a
   date-time without a UTC offset (`2027-01-01T00:00:00.000000`) and takes it
