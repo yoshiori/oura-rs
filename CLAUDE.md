@@ -106,8 +106,11 @@ test that fails without it (unsaved retry, mutex, reload, spawn, file lock).
   `x-client-id` / `x-client-secret` (the secret header marked sensitive),
   never `Authorization`. IDs go through `validate_document_id`. Errors use
   the shared `http::error_from_response` (with `CredentialKind::ClientCredentials`, so 401/403 messages give webhook advice) and bodies `http::decode_response`;
-  429 is not retried. Oura answers 403 (not 404) for an unknown subscription ID.
-- `model.rs`: `Subscription` (response rules), `Operation`, `DataType`
+  429 is not retried. Spec 1.43 says Oura answers 403 (not 404) for an unknown
+  subscription ID; no subscription call has been made against production yet
+  (the module docs list what is unverified).
+- `model.rs`: `Subscription` (response rules; `expiration_time` also accepts
+  a date-time without offset, as UTC, since the spec says only `date-time`), `Operation`, `DataType`
   (`string_enum!`, reached through `crate::models::{string_enum, impl_extra}`),
   and the serialize-only request types (private fields, `with_*` for optional
   ones, `None` left out of the JSON, verification token redacted in `Debug`).
@@ -155,7 +158,7 @@ Typed endpoints build their path as `<prefix>/<T::PATH>`, where the prefix is
 Oura's bounds differ per endpoint (production 2026-12-06: most include both
 `start_date` and `end_date`; `daily_activity` and `sleep` are shifted by one
 day, apparently filtering on a UTC instant; the sandbox excludes `end_date`),
-so the request is one day wider on each bounded side
+so the request is one day wider on each side
 (`DateRange::widened_query`) and `Pages` drops the documents outside `range`
 (`Pages::filtered`); a page can be empty while more follow, and `next_token`
 is Oura's. An empty range sends nothing; a bound at `Date::MIN` / `MAX` is
@@ -263,6 +266,22 @@ The sandbox needs any non-empty bearer token, never paginates, has no
 - Every fallible public function has `# Errors` (clippy `missing_errors_doc`);
   link to `Error#errors-of-a-request` instead of repeating the list.
 
+### Stability policy (a promise to users; see "Stability" in `lib.rs`)
+
+- Full semver for the crate's own API: `Client`, `ClientBuilder`, the
+  handles, `Pages`, the ranges, `Error` and the types it carries,
+  `TokenSource`, `RetryPolicy`, `OffsetDateTime`, `ENDPOINTS`, `oauth`, and
+  `webhook::Admin` with its request types. `Display` texts are not API.
+- The one exception: the response models (`models`, `webhook::Subscription`)
+  are corrected in a minor release, even when a field's type changes, when
+  Oura's API changes or real data shows a model disagrees with it (otherwise
+  users get an `Error::Decode` they cannot fix). List such changes in the
+  CHANGELOG under a `### Model corrections` heading, never under another one.
+  New fields and variants are additive (`#[non_exhaustive]`, `Unknown`).
+- Nothing outside the models may use this exception. Keep the "what the
+  models have been checked against" paragraph (lib.rs, crate README) true
+  when a new verification runs.
+
 ### Design decisions kept for 1.0
 
 Settled; do not change without a new decision:
@@ -276,11 +295,15 @@ Settled; do not change without a new decision:
 - `Pages` has no `Stream` impl; a future `stream` feature will add
   `into_stream()` instead of pulling in `futures-core` by default.
 - Document and subscription IDs stay `&str` (no newtype).
-- `DateTimeRange` is read only through `RangeBounds` (`start_bound`,
-  `end_bound`, `contains`), like `DateRange`; it has no `start()` / `end()`
-  accessors, so open ends can be accepted later without a break. It is built
-  with `new(start, end)` (half-open) or `From<Range>` / `From<RangeInclusive>`;
-  no `From<(Bound, Bound)>` until it can be total (both ends are required today).
+- `DateRange` and `DateTimeRange` are closed (decided 0.3.0): built with
+  `new(start, end)` (half-open) or `From<Range>` / `From<RangeInclusive>`,
+  read only through `RangeBounds` (`start_bound`, `end_bound`, `contains`),
+  with no `start()` / `end()` accessors and no `Default`, so open ends can be
+  accepted later without a break. No `From<RangeFrom>` / `RangeTo*` /
+  `RangeFull` / `(Bound, Bound)` until an open end has a defined meaning:
+  Oura fills a missing `start_date` / `end_date` with its own default, which
+  is not the Rust range's meaning. Compile-fail doctests on `DateRange` pin
+  this.
 - `EndpointInfo::day_field` stays: tools working by name need it, and
   `Document::DAY_FIELD` is the typed side of the same fact. A unit test in
   `endpoint.rs` asserts they agree for every endpoint.
@@ -449,6 +472,8 @@ Turning a finding into a model change:
 4. Add a fixture with the shape (fake values) under
    `crates/ouraring/tests/fixtures/`, a row in its `README.md`, and a parse
    test in `tests/fixtures.rs`.
+5. A change of a field's type goes under `### Model corrections` in the
+   CHANGELOG (see "Stability policy"), with the evidence.
 
 ## Conventions
 

@@ -2,11 +2,12 @@
 
 mod common;
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use jiff::civil::date;
+use jiff::civil::{Date, date};
 use jiff::{SignedDuration, Timestamp};
 use ouraring::models::DailySleep;
 use ouraring::{AccessToken, Client, CredentialKind, Error, RetryPolicy, TokenSource};
@@ -18,6 +19,9 @@ use common::within_test_timeout;
 
 const SLEEP_PATH: &str = "/v2/usercollection/daily_sleep";
 const HEARTRATE_PATH: &str = "/v2/usercollection/heartrate";
+/// A range that holds the day of `sleep_doc`, for tests about something
+/// other than ranges.
+const NOVEMBER: RangeInclusive<Date> = date(2026, 11, 1)..=date(2026, 11, 30);
 
 fn client(server: &MockServer) -> Client {
     Client::builder()
@@ -124,7 +128,7 @@ async fn repeated_next_token_stops_paging() {
         .respond_with(sleep_page(&["a"], Some("same")))
         .mount(&server)
         .await;
-    let mut pages = client(&server).daily_sleep().list(..);
+    let mut pages = client(&server).daily_sleep().list(NOVEMBER);
 
     let err = within_test_timeout(async {
         while pages.next_page().await?.is_some() {}
@@ -154,7 +158,7 @@ async fn next_page_returns_items_buffered_by_next_first() {
         .respond_with(sleep_page(&["c"], None))
         .mount(&server)
         .await;
-    let mut pages = client(&server).daily_sleep().list(..);
+    let mut pages = client(&server).daily_sleep().list(NOVEMBER);
 
     assert_eq!(pages.next().await.unwrap().unwrap().id, "a");
     let buffered = pages.next_page().await.unwrap().unwrap();
@@ -184,7 +188,7 @@ async fn next_page_and_next_walk_the_same_pages() {
         .await;
     let sleep = client(&server).daily_sleep();
 
-    let mut pages = sleep.list(..);
+    let mut pages = sleep.list(NOVEMBER);
     let first = pages.next_page().await.unwrap().unwrap();
     assert_eq!(first.items()[0].id, "a");
     assert_eq!(first.next_token(), Some("t1"));
@@ -193,7 +197,7 @@ async fn next_page_and_next_walk_the_same_pages() {
     assert_eq!(second.into_items()[0].id, "b");
     assert!(pages.next_page().await.unwrap().is_none());
 
-    let mut items = sleep.list(..);
+    let mut items = sleep.list(NOVEMBER);
     assert_eq!(items.next().await.unwrap().unwrap().id, "a");
     assert_eq!(items.next().await.unwrap().unwrap().id, "b");
     assert!(items.next().await.unwrap().is_none());
@@ -225,7 +229,7 @@ async fn next_page_dropped_mid_request_loses_and_repeats_nothing() {
             }
         }
     }
-    let mut pages = client(&server).daily_sleep().list(..);
+    let mut pages = client(&server).daily_sleep().list(NOVEMBER);
 
     let ids = within_test_timeout(async {
         let mut ids = Vec::new();
@@ -263,22 +267,14 @@ async fn empty_next_token_ends_the_list() {
         .respond_with(sleep_page(&["a"], Some("")))
         .mount(&server)
         .await;
-    let days = client(&server).daily_sleep().list(..).all().await.unwrap();
+    let days = client(&server)
+        .daily_sleep()
+        .list(NOVEMBER)
+        .all()
+        .await
+        .unwrap();
     assert_eq!(days.len(), 1);
     assert_eq!(requests(&server).await.len(), 1);
-}
-
-#[tokio::test]
-async fn date_range_without_bounds_sends_no_date_parameters() {
-    let server = MockServer::start().await;
-    Mock::given(path(SLEEP_PATH))
-        .respond_with(empty_page())
-        .mount(&server)
-        .await;
-    client(&server).daily_sleep().list(..).all().await.unwrap();
-    let requests = requests(&server).await;
-    assert_eq!(requests.len(), 1);
-    assert!(query_of(&requests[0]).is_empty());
 }
 
 // --- Date ranges: widened request, filtered by day ---
@@ -324,24 +320,15 @@ async fn collections_yield_exactly_the_days_of_the_range() {
 
     let inclusive = sleep.list(a..=b).all().await.unwrap();
     let exclusive = sleep.list(a..b).all().await.unwrap();
-    let from = sleep.list(b..).all().await.unwrap();
-    let to = sleep.list(..b).all().await.unwrap();
-    let to_inclusive = sleep.list(..=a).all().await.unwrap();
 
     assert_eq!(days_of(&inclusive), ["2026-11-01", "2026-11-02"]);
     assert_eq!(days_of(&exclusive), ["2026-11-01"]);
-    assert_eq!(days_of(&from), ["2026-11-02", "2026-11-03", "2026-11-04"]);
-    assert_eq!(days_of(&to), ["2026-10-31", "2026-11-01"]);
-    assert_eq!(days_of(&to_inclusive), ["2026-10-31", "2026-11-01"]);
     let queries: Vec<_> = requests(&server).await.iter().map(query_of).collect();
     assert_eq!(
         queries,
         [
             pairs(&[("start_date", "2026-10-31"), ("end_date", "2026-11-03")]),
             pairs(&[("start_date", "2026-10-31"), ("end_date", "2026-11-02")]),
-            pairs(&[("start_date", "2026-11-01")]),
-            pairs(&[("end_date", "2026-11-02")]),
-            pairs(&[("end_date", "2026-11-02")]),
         ]
     );
 }
@@ -722,7 +709,7 @@ async fn unauthorized_with_static_token_is_not_retried() {
         .await;
     let err = client(&server)
         .daily_sleep()
-        .list(..)
+        .list(NOVEMBER)
         .all()
         .await
         .unwrap_err();
@@ -777,7 +764,7 @@ async fn unauthorized_retries_once_with_a_renewed_token() {
         .await;
     let (client, renewals) = renewing_client(&server);
 
-    let days = client.daily_sleep().list(..).all().await.unwrap();
+    let days = client.daily_sleep().list(NOVEMBER).all().await.unwrap();
 
     assert_eq!(days.len(), 1);
     assert_eq!(renewals.load(Ordering::SeqCst), 1);
@@ -817,7 +804,12 @@ async fn a_missing_scope_is_neither_renewed_nor_retried() {
         .await;
     let (client, renewals) = renewing_client(&server);
 
-    let err = client.daily_resilience().list(..).all().await.unwrap_err();
+    let err = client
+        .daily_resilience()
+        .list(NOVEMBER)
+        .all()
+        .await
+        .unwrap_err();
 
     assert!(
         matches!(&err, Error::InsufficientScope { scope: Some(ouraring::oauth::Scope::Stress), detail, .. }
@@ -847,7 +839,7 @@ async fn token_is_not_authorized_without_a_scope_is_renewed_and_retried() {
         .await;
     let (client, renewals) = renewing_client(&server);
 
-    let days = client.daily_sleep().list(..).all().await.unwrap();
+    let days = client.daily_sleep().list(NOVEMBER).all().await.unwrap();
 
     assert_eq!(days.len(), 1);
     assert_eq!(renewals.load(Ordering::SeqCst), 1);
@@ -880,7 +872,7 @@ async fn renewing_to_the_rejected_token_is_not_retried() {
         .build()
         .unwrap();
 
-    let err = client.daily_sleep().list(..).all().await.unwrap_err();
+    let err = client.daily_sleep().list(NOVEMBER).all().await.unwrap_err();
 
     assert!(matches!(err, Error::Unauthorized { .. }), "{err:?}");
     assert_eq!(requests(&server).await.len(), 1);
@@ -994,7 +986,12 @@ async fn rate_limit_is_retried_after_the_requested_wait() {
         .mount(&server)
         .await;
 
-    let days = client(&server).daily_sleep().list(..).all().await.unwrap();
+    let days = client(&server)
+        .daily_sleep()
+        .list(NOVEMBER)
+        .all()
+        .await
+        .unwrap();
 
     assert_eq!(days.len(), 1);
     assert_eq!(requests(&server).await.len(), 2);
@@ -1010,7 +1007,7 @@ async fn rate_limit_beyond_max_retries_reports_all_headers() {
 
     let err = client(&server)
         .daily_sleep()
-        .list(..)
+        .list(NOVEMBER)
         .all()
         .await
         .unwrap_err();
@@ -1045,7 +1042,7 @@ async fn rate_limit_with_a_long_wait_is_not_retried() {
 
     let err = client(&server)
         .daily_sleep()
-        .list(..)
+        .list(NOVEMBER)
         .all()
         .await
         .unwrap_err();
@@ -1064,7 +1061,7 @@ async fn rate_limit_without_retry_after_is_not_retried() {
 
     let err = client(&server)
         .daily_sleep()
-        .list(..)
+        .list(NOVEMBER)
         .all()
         .await
         .unwrap_err();
@@ -1096,7 +1093,7 @@ async fn retry_policy_none_never_retries() {
         .build()
         .unwrap();
 
-    let err = client.daily_sleep().list(..).all().await.unwrap_err();
+    let err = client.daily_sleep().list(NOVEMBER).all().await.unwrap_err();
 
     assert!(matches!(err, Error::RateLimited { .. }), "{err:?}");
     assert_eq!(requests(&server).await.len(), 1);
@@ -1116,7 +1113,7 @@ async fn retry_policy_allows_more_retries() {
         .build()
         .unwrap();
 
-    client.daily_sleep().list(..).all().await.unwrap_err();
+    client.daily_sleep().list(NOVEMBER).all().await.unwrap_err();
 
     assert_eq!(requests(&server).await.len(), 4);
 }
@@ -1130,7 +1127,12 @@ async fn default_user_agent_and_bearer_token_are_sent() {
         .respond_with(empty_page())
         .mount(&server)
         .await;
-    client(&server).daily_sleep().list(..).all().await.unwrap();
+    client(&server)
+        .daily_sleep()
+        .list(NOVEMBER)
+        .all()
+        .await
+        .unwrap();
     let requests = requests(&server).await;
     assert_eq!(
         header(&requests[0], "user-agent"),
@@ -1152,7 +1154,7 @@ async fn user_agent_can_be_overridden() {
         .user_agent("my-app/1.0")
         .build()
         .unwrap();
-    client.daily_sleep().list(..).all().await.unwrap();
+    client.daily_sleep().list(NOVEMBER).all().await.unwrap();
     assert_eq!(
         header(&requests(&server).await[0], "user-agent"),
         "my-app/1.0"
@@ -1176,7 +1178,7 @@ async fn decode_errors_name_the_path_but_not_the_body() {
 
     let err = client(&server)
         .daily_sleep()
-        .list(..)
+        .list(NOVEMBER)
         .all()
         .await
         .unwrap_err();
@@ -1220,7 +1222,9 @@ async fn decode_errors_never_show_the_value_that_failed() {
     const CANARY_FLOAT: &str = "4242.75";
     const CANARY_DATE: &str = "1999-13-42";
     const CANARY_TIMESTAMP: &str = "2026-11-01T99:42:00+09:00";
-    let mismatch = |expected, found| DecodeReason::InvalidType { expected, found };
+    // `DecodeReason::InvalidType` is `#[non_exhaustive]`, so it is matched,
+    // not built.
+    type Expect = fn(&DecodeReason) -> bool;
     let with_field = |field: &str, value: Value| {
         let mut doc = sleep_doc("ok");
         doc[field] = value;
@@ -1229,58 +1233,85 @@ async fn decode_errors_never_show_the_value_that_failed() {
     let mut missing_day = sleep_doc(CANARY_STRING);
     missing_day.as_object_mut().unwrap().remove("day");
     let page = |doc: Value| json!({ "data": [doc], "next_token": null }).to_string();
-    let cases: Vec<(String, &str, DecodeReason, &str)> = vec![
+    let cases: Vec<(String, &str, Expect, &str)> = vec![
         (
             page(with_field("score", json!(CANARY_STRING))),
             CANARY_STRING,
-            mismatch(JsonKind::Integer, JsonKind::String),
+            |r| {
+                matches!(
+                    r,
+                    DecodeReason::InvalidType {
+                        expected: JsonKind::Integer,
+                        found: JsonKind::String,
+                        ..
+                    }
+                )
+            },
             "data[0].score",
         ),
         (
             page(with_field("id", json!(424_242))),
             CANARY_INTEGER,
-            mismatch(JsonKind::String, JsonKind::Integer),
+            |r| {
+                matches!(
+                    r,
+                    DecodeReason::InvalidType {
+                        expected: JsonKind::String,
+                        found: JsonKind::Integer,
+                        ..
+                    }
+                )
+            },
             "data[0].id",
         ),
         (
             page(with_field("score", json!(4242.75))),
             CANARY_FLOAT,
-            mismatch(JsonKind::Integer, JsonKind::Number),
+            |r| {
+                matches!(
+                    r,
+                    DecodeReason::InvalidType {
+                        expected: JsonKind::Integer,
+                        found: JsonKind::Number,
+                        ..
+                    }
+                )
+            },
             "data[0].score",
         ),
         (
             page(with_field("day", json!(CANARY_DATE))),
             CANARY_DATE,
-            DecodeReason::Unparseable,
+            |r| *r == DecodeReason::Unparseable,
             "data[0].day",
         ),
         (
             page(with_field("timestamp", json!(CANARY_TIMESTAMP))),
             CANARY_TIMESTAMP,
-            DecodeReason::Unparseable,
+            |r| *r == DecodeReason::Unparseable,
             "data[0].timestamp",
         ),
         (
             page(missing_day),
             CANARY_STRING,
-            DecodeReason::MissingField,
+            |r| *r == DecodeReason::MissingField,
             "data[0].day",
         ),
         (
             format!(r#"{{"data": [{{"id": "{CANARY_STRING}"#),
             CANARY_STRING,
-            DecodeReason::Truncated,
+            |r| *r == DecodeReason::Truncated,
             "data[0].id",
         ),
     ];
 
-    for (body, canary, reason, expected_path) in cases {
+    for (body, canary, expected_reason, expected_path) in cases {
         let server = MockServer::start().await;
         Mock::given(path(SLEEP_PATH))
             .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "application/json"))
             .mount(&server)
             .await;
-        let err = within_test_timeout(client(&server).daily_sleep().list(..).all())
+        let err = within_test_timeout(client(&server).daily_sleep().list(NOVEMBER).all())
             .await
             .unwrap_err();
 
@@ -1293,7 +1324,8 @@ async fn decode_errors_never_show_the_value_that_failed() {
         else {
             panic!("{body}: {err:?}");
         };
-        assert_eq!((path.as_str(), *got), (expected_path, reason), "{body}");
+        assert_eq!(path, expected_path, "{body}");
+        assert!(expected_reason(got), "{body}: {got:?}");
         assert!(err.to_string().contains(&got.to_string()), "{err}");
     }
 }
@@ -1317,7 +1349,7 @@ async fn sandbox_mode_uses_the_sandbox_prefix_for_typed_endpoints_only() {
         .build()
         .unwrap();
 
-    client.daily_sleep().list(..).all().await.unwrap();
+    client.daily_sleep().list(NOVEMBER).all().await.unwrap();
     client
         .raw()
         .get("/v2/usercollection/daily_sleep", &[])

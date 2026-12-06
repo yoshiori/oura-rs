@@ -14,13 +14,19 @@ const PLACEHOLDER_BASE: &str = "http://localhost/";
 ///
 /// # Errors
 ///
-/// - An `error` parameter (for example `access_denied` when the user declined)
-///   becomes [`Error::OAuth`] with the `error_description`, if any.
-/// - A `state` that differs from `expected_state` (compared in constant time),
-///   or no `state` at all, is [`Error::StateMismatch`]: the redirect may be
-///   forged, and its code must not be used.
-/// - A missing or empty `code`, a repeated parameter, or input that cannot be
-///   parsed, or an empty `expected_state`, is [`Error::InvalidArgument`].
+/// Checked in this order:
+///
+/// 1. Input that cannot be parsed, a repeated parameter, or an empty
+///    `expected_state` is [`Error::InvalidArgument`].
+/// 2. A `state` that differs from `expected_state` (compared in constant
+///    time), or no `state` at all, is [`Error::StateMismatch`]: the redirect
+///    may be forged, and its code must not be used. This applies to error
+///    redirects too (RFC 6749 §10.12), so a forged `?error=access_denied`
+///    is a state mismatch, not the user declining.
+/// 3. An `error` parameter (for example `access_denied` when the user
+///    declined) becomes [`Error::OAuth`] with the `error_description`, if
+///    any.
+/// 4. A missing or empty `code` is [`Error::InvalidArgument`].
 pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
     if expected_state.is_empty() {
         return Err(Error::invalid_argument(
@@ -28,17 +34,19 @@ pub fn parse_redirect(redirect: &str, expected_state: &str) -> Result<String> {
         ));
     }
     let params = query_params(redirect.trim())?;
-    if let Some(error) = params.get("error") {
-        return Err(Error::OAuth {
-            error: OAuthErrorCode::from(error.as_str()),
-            description: params.get("error_description").cloned(),
-        });
-    }
+    // The state comes first, error redirects included (RFC 6749 §10.12):
+    // otherwise anyone could end a login with a forged `?error=...`.
     let state_matches = params
         .get("state")
         .is_some_and(|state| constant_time_eq(state.as_bytes(), expected_state.as_bytes()));
     if !state_matches {
         return Err(Error::StateMismatch {});
+    }
+    if let Some(error) = params.get("error") {
+        return Err(Error::OAuth {
+            error: OAuthErrorCode::from(error.as_str()),
+            description: params.get("error_description").cloned(),
+        });
     }
     match params.get("code") {
         Some(code) if !code.is_empty() => Ok(code.clone()),
@@ -152,7 +160,7 @@ mod tests {
                 if description.as_deref() == Some("User denied access")),
             "{err:?}"
         );
-        let err = parse_redirect("error=server_error", STATE).unwrap_err();
+        let err = parse_redirect("error=server_error&state=expected-state", STATE).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -163,6 +171,25 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// RFC 6749 §10.12: `state` protects error redirects too, so a forged
+    /// `?error=access_denied` must not be reported as the user declining.
+    #[test]
+    fn an_error_redirect_with_a_wrong_or_missing_state_is_a_state_mismatch() {
+        for input in [
+            "error=access_denied",
+            "error=access_denied&error_description=User+denied+access",
+            "error=access_denied&state=other",
+            "error=server_error&state=",
+            "http://localhost/cb?error=access_denied&state=expected-stat",
+        ] {
+            let err = parse_redirect(input, STATE).unwrap_err();
+            assert!(
+                matches!(err, Error::StateMismatch { .. }),
+                "{input}: {err:?}"
+            );
+        }
     }
 
     #[test]

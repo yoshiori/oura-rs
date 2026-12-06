@@ -14,6 +14,7 @@ Both crates are released on crates.io: the library as `ouraring` and, since
 0.2.0, the command-line tool as `ouraring-cli`. 0.x: the API may change before
 1.0. The models follow Oura's OpenAPI spec 1.43 and were checked against its
 sandbox and, on 2026-12-06, against one real account's year of data; see the
+[stability policy](crates/ouraring#stability) and the
 [known limitations](crates/ouraring#known-limitations).
 
 ## Crates
@@ -133,6 +134,8 @@ async fn subscribe(client_id: &str, client_secret: ClientSecret) -> ouraring::Re
 `list`, `get`, `update` and `delete` work the same way. Your server has to
 answer Oura's verification request (`webhook::challenge_response` builds the
 answer); the module documentation describes the event requests it then receives.
+The webhook calls follow Oura's spec and have not yet been run against
+production; the module documentation lists what is unverified.
 
 ## Building and testing
 

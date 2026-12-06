@@ -161,11 +161,10 @@ impl<T: Document> Collection<T> {
     ///
     /// Oura's `start_date` / `end_date` do not mean that on every endpoint
     /// (see [`DateRange`]), so the request covers one more day on each
-    /// bounded side and the documents outside `range` are dropped; a page
-    /// may therefore be empty although more follow. With neither bound
-    /// (`..`) no dates are sent, Oura chooses the range, and nothing is
-    /// dropped. An empty range (`b..=a` with `a < b`) sends no request and
-    /// yields nothing.
+    /// side and the documents outside `range` are dropped; a page may
+    /// therefore be empty although more follow. Both ends are required: an
+    /// open range such as `..` or `a..` does not compile. An empty range
+    /// (`b..=a` with `a < b`) sends no request and yields nothing.
     ///
     /// The first call on the returned [`Pages`] fails with
     /// [`Error::InvalidArgument`], without a request, if a bound is
@@ -173,9 +172,9 @@ impl<T: Document> Collection<T> {
     /// requested.
     ///
     /// ```no_run
-    /// use ouraring::{Client, jiff::civil::date};
+    /// use ouraring::{Client, jiff::ToSpan as _, jiff::civil::date};
     ///
-    /// # async fn run() -> ouraring::Result<()> {
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::sandbox();
     /// // 1 to 7 November, both included.
     /// let week = client
@@ -183,9 +182,13 @@ impl<T: Document> Collection<T> {
     ///     .list(date(2026, 11, 1)..=date(2026, 11, 7))
     ///     .all()
     ///     .await?;
-    /// // Everything from 1 November on.
-    /// let mut since = client.daily_activity().list(date(2026, 11, 1)..);
-    /// while let Some(day) = since.next().await? {
+    /// // The last 30 days, today included; the caller decides what "today"
+    /// // is (e.g. `jiff::Zoned::now().date()` in the user's time zone).
+    /// let today = date(2026, 12, 6);
+    /// let mut recent = client
+    ///     .daily_activity()
+    ///     .list(today.checked_sub(29.days())?..=today);
+    /// while let Some(day) = recent.next().await? {
     ///     println!("{}: {:?} steps", day.day, day.steps);
     /// }
     /// # let _ = week;

@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+Fixes from an independent review of the 0.2.0 API before 1.0.
+
+### Migrating from 0.2
+
+- Date ranges need both ends. `list(a..)`, `list(..=b)`, `list(..b)` and
+  `list(..)` no longer compile: write the range you mean, for instance
+  `list(today.checked_sub(6.days())?..=today)` for the last 7 days, with
+  `today` in the user's time zone. `DateRange::new(Bound, Bound)` becomes
+  `DateRange::new(start, end)` (half-open, like `DateTimeRange::new`) or
+  `DateRange::from(start..=end)`; `DateRange::default()` is gone.
+- Patterns on `DecodeReason::InvalidType { expected, found }`,
+  `InvalidValue { .. }` and `Syntax { line, column }` need a trailing `..`;
+  building these variants (in a test, say) is no longer possible.
+
+### Added
+
+- `ouraring`: a "Stability" section in the crate docs and README. The crate
+  follows semver for its own API, with one stated exception: when Oura's API
+  changes or real data shows a model disagrees with it, the model is
+  corrected in a minor release even where a field's type changes, and such
+  changes are listed under a "Model corrections" heading. The section also
+  says what the models have been checked against.
+- `ouraring-cli`: the README's `sync` section states what readers of the
+  `--out` directory can rely on (the file table, one JSON document per line,
+  the sort order, atomic replacement), that new endpoints add new files or
+  directories, and that names starting with a dot belong to `ouraring` (the
+  lock, temporary files, and possibly state files in a later version) and
+  must be ignored.
+
+### Changed
+
+- `ouraring` (breaking): `DateRange` is closed, like `DateTimeRange`. It
+  converts from `Range<Date>` and `RangeInclusive<Date>` only;
+  `From<RangeFrom<Date>>`, `From<RangeTo<Date>>`,
+  `From<RangeToInclusive<Date>>`, `From<RangeFull>`,
+  `From<(Bound<Date>, Bound<Date>)>` and `Default` are removed, and
+  `DateRange::new(start: Date, end: Date)` builds `start..end`. An open side
+  sent no parameter, so Oura's default filled it in (the day before
+  `end_date` for a missing `start_date`; "today", which some endpoints leave
+  out, for a missing `end_date`): in the sandbox `list(..=d)` returned one
+  document and `list(d..)` missed today, although the docs promised Rust's
+  range semantics. Open ends may come back once their meaning is defined;
+  `DateRange` is still read through `RangeBounds` only, so code should not
+  assume `start_bound()` / `end_bound()` are never `Unbounded`.
+- `ouraring-cli`: `list` without `--since` covers exactly 7 days, today
+  (or `--until`) included: `--since` now defaults to 6 days before
+  `--until`. It was 7 days before, so the "last 7 days" of the README were
+  8 days.
+- `ouraring` (breaking): the struct variants `DecodeReason::InvalidType`,
+  `InvalidValue` and `Syntax` are `#[non_exhaustive]`, like every `Error`
+  variant, so fields can be added in a minor release. Other crates can no
+  longer build them; patterns need `..`.
+
+### Fixed
+
+- `ouraring`: `oauth::parse_redirect` checks `state` before the `error`
+  parameter. A redirect with `error` and a missing or wrong `state` is now
+  `Error::StateMismatch`, no longer `Error::OAuth`: RFC 6749 §10.12 applies
+  the state check to error redirects too, so a forged
+  `?error=access_denied` could otherwise pass for the user declining. The
+  order of the checks is documented. `ouraring login` inherits the fix.
+- `ouraring`: `ParseOffsetDateTimeError`'s message no longer includes jiff's
+  parser message, which could quote a character of the input ("expected 0-9
+  but got Q") although the docs promised the input is not included. The
+  message is now one of five fixed texts plus the input's length in bytes.
+
+- `ouraring`: `webhook::Subscription::expiration_time` also accepts a
+  date-time without a UTC offset (`2027-01-01T00:00:00.000000`) and takes it
+  as UTC. Oura's spec says only `format: date-time`, and such a value made
+  `Admin::create` fail with `Error::Decode` after the subscription had been
+  created. The field stays a `jiff::Timestamp` and serializes as before. The
+  `webhook` module docs now list which claims come from the spec only (status
+  codes, 403 for an unknown ID, the `expiration_time` format, the event
+  requests): no subscription has been made against production yet.
+
 ## [0.2.0] - 2026-12-06
 
 The first release of the command-line tool `ouraring-cli`, and a library
@@ -250,6 +327,7 @@ response fails with `Error::Decode`.
   - `challenge_response` for the callback URL's verification request.
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
 
-[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/yoshiori/oura-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/yoshiori/oura-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yoshiori/oura-rs/releases/tag/v0.1.0
