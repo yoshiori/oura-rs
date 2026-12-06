@@ -7,40 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-`ouraring-cli` is not published on crates.io yet; its entries collect here
-until its first release.
+## [0.2.0] - 2026-12-06
+
+The first release of the command-line tool `ouraring-cli`, and a library
+release after checking every endpoint against one real account's data
+(2026-12-06; one ring generation, about a year of data). Every document
+decoded into its model; `rest_mode_period` and `session` had no documents, so
+those two are checked against the spec and the sandbox only. The checks
+showed that Oura's date bounds differ between endpoints, that two scopes are
+missing from the spec, and that a missing scope is answered with HTTP 401; the
+breaking changes below follow from that.
+
+### Migrating from 0.1
+
+- `Collection::list(range)` now returns exactly the documents whose day is in
+  `range`, as Rust ranges mean it. If you ended a range a day late to make up
+  for the sandbox leaving out the `end_date` day (`a..=b_plus_one`, as the
+  0.1.0 docs suggested), write the range you mean: `a..=b`.
+- `DateRange::new(Some(a), Some(b))` becomes `DateRange::from(a..=b)` or
+  `DateRange::new(Bound::Included(a), Bound::Included(b))`; `None` becomes
+  `Bound::Unbounded`. `DateRange::start()` / `end()` are gone: use
+  `RangeBounds::start_bound()` / `end_bound()` (`use std::ops::RangeBounds`).
+- `Series::list(a..b)` no longer yields a sample at `b`; use `a..=b` to
+  include it. A sample on the boundary of two 30-day windows is yielded once.
+- `DateTimeRange::windows` no longer returns windows that share their
+  boundary as an included instant. If you list a series through `Raw::list`
+  window by window, keep the samples for which `window.contains(&timestamp)`
+  holds, or a boundary sample appears twice.
+- A 401 that names a missing scope is `Error::InsufficientScope`, no longer
+  `Error::Unauthorized`; match it to tell the user to log in again granting
+  the scope.
+- `Scope::ALL` has two more scopes, so a login that asks for it shows them on
+  Oura's consent screen.
 
 ### Added
 
-- `ouraring-cli`: the `ouraring` command.
+- `ouraring-cli`: the first release of the `ouraring` command.
   - `login`: OAuth login with PKCE, receiving the redirect on 127.0.0.1 (or
-    pasted with `--manual`); `--scopes`, `--port`, `--timeout`.
+    pasted with `--manual`, which needs no local port); `--scopes` (a scope
+    name the CLI does not know is requested as it is, with a warning),
+    `--port`, `--timeout`. `login --help` says the redirect port (8765 by
+    default) must be free.
   - `logout`: revokes the login and deletes the stored tokens, even when Oura
     cannot be reached.
-  - `list <endpoint> [--since DATE] [--until DATE]`: JSON Lines with every field
-    Oura sent; time series cover whole local days in 30-day windows.
+  - `list <endpoint> [--since DATE] [--until DATE]`: JSON Lines with every
+    field Oura sent. Daily collections print the documents of the days
+    `--since` to `--until`, both included, on every endpoint (the request
+    asks for one more day on each side and leaves out the others; a document
+    without a day is printed). Time series cover whole local days in 30-day
+    windows and print a sample on a window boundary once.
   - `get <endpoint> <id>` and `raw <path> [key=value ...]`: one JSON document.
+  - `sync --out DIR [--since DATE] [--endpoints ...] [--full] [--quiet]`: an
+    incremental local copy as JSON Lines for other tools to read. One file
+    per daily collection and for `ring_configuration` (one line per `id`,
+    sorted by day then `id`), one file per UTC day for `heartrate` and
+    `ring_battery_level`; directories 0700, files 0600. Later runs refetch
+    the last 7 days (series: 2) and merge; `--since` backfills, `--full`
+    refetches from `--since`. Atomic file replacement, an exclusive run lock,
+    per-endpoint failures (a missing scope among them) that leave the
+    endpoint's files untouched, and a stop on the rate limit or a rejected
+    login. `personal_info` is never synced.
   - `--sandbox` for Oura's fake-data sandbox.
-  - Credentials from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` / `OURA_REDIRECT_URI`
-    or `~/.config/ouraring/client.env`; tokens in `tokens.json` beside it.
-- `ouraring-cli`: `sync --out DIR [--since DATE] [--endpoints ...] [--full] [--quiet]`,
-  an incremental local copy as JSON Lines for other tools to read.
-  - One file per daily collection and for `ring_configuration` (one line per
-    `id`, sorted by day then `id`), one file per UTC day for `heartrate` and
-    `ring_battery_level`; directories 0700, files 0600.
-  - Later runs refetch the last 7 days (series: 2) and merge; `--since` backfills,
-    `--full` refetches from `--since`.
-  - Atomic file replacement, an exclusive run lock, per-endpoint failures that
-    leave the endpoint's files untouched, and a stop on the rate limit.
-  - `personal_info` is never synced.
-  - `OURARING_NOW` testing override for the current time.
-- `ouraring-cli`: a hidden maintainer command, `verify`, that checks the typed
-  models against an account's real responses and prints a shareable report
-  without any response value.
+  - Credentials from `OURA_CLIENT_ID` / `OURA_CLIENT_SECRET` /
+    `OURA_REDIRECT_URI` or `~/.config/ouraring/client.env`; tokens in
+    `tokens.json` beside it, refreshed automatically.
+  - A hidden maintainer command, `verify`, that checks the typed models
+    against an account's real responses and prints a shareable report
+    without any response value.
 - `ouraring`: `Scope::Stress` (`stress`) and `Scope::RingConfiguration`
-  (`ring_configuration`). Spec 1.43 does not list them, but the production API
-  requires them for `daily_resilience` and for `ring_configuration` /
-  `ring_battery_level` (observed 2026-12-06).
+  (`ring_configuration`), both in `Scope::ALL`. Spec 1.43 does not list them,
+  but the production API requires them for `daily_resilience` and for
+  `ring_configuration` / `ring_battery_level`.
 - `ouraring`: `Error::InsufficientScope { scope: Option<oauth::Scope>, detail }`
   (`status()` 401). Oura answers a token without the needed scope with HTTP
   401 "Token is not authorized access <scope> scope.", which 0.1.0 reported as
@@ -49,67 +86,51 @@ until its first release.
   that also mentions a scope) is now neither renewed nor retried, and its
   message says to log in again granting the scope. Any other 401 is renewed
   as before.
+- `ouraring`: `DateRange` implements `RangeBounds<Date>` and converts from
+  `Range<Date>`, `RangeTo<Date>` and `(Bound<Date>, Bound<Date>)` as well.
+- `ouraring`: `DateTimeRange` supports `a..=b`: `From<RangeInclusive<Timestamp>>`,
+  `DateTimeRange::new_inclusive`, `end_included()` and `RangeBounds<Timestamp>`.
+- `ouraring`: the sealed `Document` trait has `DAY_FIELD` and
+  `fn day(&self) -> Date`, and `EndpointInfo` has
+  `day_field: Option<&'static str>`: the field `Collection::list` filters on
+  (`day`, or `start_day` for `enhanced_tag` and `rest_mode_period`). The
+  sealed `Sample` trait has `fn timestamp(&self) -> Timestamp`, which
+  `Series::list` filters on.
 
 ### Changed
 
 - `ouraring` (breaking): `Collection::list(range)` returns exactly the
   documents whose day is in `range`, with Rust's range semantics (`a..=b`
   includes `b`, `a..b` does not). 0.1.0 sent the bounds as `start_date` /
-  `end_date` unchanged, which production treats differently per endpoint (most
-  include both days; `daily_activity` and `sleep` are shifted by one day) and
-  the sandbox excludes `end_date`. The request now covers one more day on each
-  bounded side and the documents outside the range are dropped, so a page can
-  be empty while more follow. An empty range sends no request; a bound at
-  `Date::MIN` / `Date::MAX` is `Error::InvalidArgument`. `Raw` is unchanged.
-- `ouraring` (breaking): `DateRange` holds `Bound`s and implements
-  `RangeBounds<Date>`; `DateRange::new(start: Bound<Date>, end: Bound<Date>)`
-  replaces `new(Option<Date>, Option<Date>)`, and `start()` / `end()` give way
-  to `start_bound()` / `end_bound()`. New conversions from `Range<Date>`,
-  `RangeTo<Date>` and `(Bound<Date>, Bound<Date>)`.
-- `ouraring`: the sealed `Document` trait has `DAY_FIELD` and
-  `fn day(&self) -> Date`, and `EndpointInfo` has
-  `day_field: Option<&'static str>`: the field `Collection::list` filters on
-  (`day`, or `start_day` for `enhanced_tag` and `rest_mode_period`).
+  `end_date` unchanged, which production treats differently per endpoint
+  (most include both days; others, `daily_activity` and `sleep` among them,
+  leave out the first or the last) and the sandbox treats as excluding
+  `end_date`. The request now covers one more day on each bounded side and
+  the documents outside the range are dropped, so a page can be empty while
+  more follow. An empty range sends no request; a bound at `Date::MIN` /
+  `Date::MAX` is `Error::InvalidArgument`. `Raw` is unchanged.
+- `ouraring` (breaking): `DateRange` holds `Bound`s;
+  `DateRange::new(start: Bound<Date>, end: Bound<Date>)` replaces
+  `new(Option<Date>, Option<Date>)`, and `start()` / `end()` give way to
+  `start_bound()` / `end_bound()`.
 - `ouraring` (breaking): `Series::list(range)` yields the samples whose
   instant is in `range`, each once. Production includes both
   `start_datetime` and `end_datetime`, so 0.1.0 yielded a sample on the
   instant two 30-day windows share twice, and a sample at `end` of `a..end`.
   `DateTimeRange::windows` now partitions the range (`[a, b)`, ..., the last
   ending as the range does) and each window keeps only its own samples, so a
-  page can be empty while more follow. `a..=b` is supported:
-  `From<RangeInclusive<Timestamp>>`, `DateTimeRange::new_inclusive`,
-  `end_included()` and `RangeBounds<Timestamp>`; its end is requested one
-  second late. The sealed `Sample` trait has `fn timestamp(&self) -> Timestamp`.
+  page can be empty while more follow. The end of an `a..=b` range is
+  requested one second late.
+- `ouraring`: `Scope::ALL` also holds `Scope::Stress` and
+  `Scope::RingConfiguration`, so a login that asks for `ALL` (and
+  `ouraring login` without `--scopes`) can read every endpoint.
 - `ouraring`: the docs of `HeartRate::timestamp_unix` and
   `RingBatteryLevel::timestamp_unix` say Oura omits them (production: none of
   one account's 241,059 heart rate samples had it), so they stay optional;
   `HeartRate` and `RingBatteryLevel` say that the `producer_timestamp` Oura
   sends outside the spec is in `extra()`.
-- `ouraring-cli`: `verify` reports `producer_timestamp` on `heartrate` and
-  `ring_battery_level` as a "known field outside the spec", with its
-  evidence, instead of an unknown field that fails the verdict.
-- `ouraring-cli`: `login --help` and the README say the redirect port (8765
-  by default) must be free and that `--manual` needs no local port.
-- `ouraring-cli`: `list` of a series prints, and `sync` stores and counts, a
-  sample on a 30-day window boundary once.
-- `ouraring-cli`: `list --since A --until B` of a daily collection prints the
-  documents of days A to B on every endpoint (it asks for one more day on
-  each side and leaves out the others; a document without a day is printed).
-  `sync` starts daily collections a day earlier, so the first wanted day of
-  `daily_activity` and `sleep` is fetched too. `verify` probes `end_date` on
-  every daily collection with data, reporting a shift by one day as
-  `shifted` instead of `inconclusive`; `probes.end_date` in the JSON report is
-  now a list.
-- `ouraring-cli`: `sync` and `verify` treat a missing scope as a failure of
-  that endpoint and go on with the next one; before, the 401 stopped the whole
-  run as if the login were rejected. The message says which login command
-  grants the scope, and verify's report names the scope.
-- `ouraring`: `Scope::ALL` also holds `Scope::Stress` and
-  `Scope::RingConfiguration`, so a login that asks for `ALL` (and `ouraring
-  login` without `--scopes`) can read every endpoint.
-- `ouraring-cli`: `login --scopes` requests a scope name it does not know as it
-  is, with a warning, instead of refusing it, so a scope Oura adds needs no new
-  release. An empty name is still a usage error.
+- `ouraring`: the crate docs and README state what was verified against real
+  data and what was not, instead of the 0.1 limitations.
 
 ## [0.1.0] - 2026-12-06
 
@@ -218,5 +239,6 @@ response fails with `Error::Decode`.
   - `challenge_response` for the callback URL's verification request.
   - The spec test also checks the request bodies and the `/v2/webhook` operations.
 
-[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/yoshiori/oura-rs/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/yoshiori/oura-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/yoshiori/oura-rs/releases/tag/v0.1.0
